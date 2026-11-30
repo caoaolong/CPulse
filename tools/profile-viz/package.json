@@ -1,0 +1,14 @@
+{
+  "name": "@cpulse/profile-viz",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Web visualizer for CPulse --verbose JSONL stage timings",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

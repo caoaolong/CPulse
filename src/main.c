@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "command.h"
+#include "profile.h"
 #include "server.h"
 
 #define ENGINE_NAME    "cpulse"
@@ -113,10 +114,11 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--gpu") == 0) {
             cli.use_gpu = 1;
         } else if (strcmp(argv[i], "--verbose") == 0) {
-            cli.verbose_path = "verbose_profile.jsonl";
+            /* empty => auto profiles/YYYYMMDD-HHMMSS-verbose.jsonl */
+            cli.verbose_path = CP_PROFILE_AUTO;
         } else if (strncmp(argv[i], "--verbose=", 10) == 0) {
             const char *p = argv[i] + 10;
-            cli.verbose_path = (p[0]) ? p : "verbose_profile.jsonl";
+            cli.verbose_path = (p[0]) ? p : CP_PROFILE_AUTO;
         } else if (strcmp(argv[i], "--serve") == 0) {
             cli.serve = 1;
         } else if (strcmp(argv[i], "--port") == 0) {

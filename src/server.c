@@ -21,7 +21,8 @@ static void ev_handler(struct mg_connection *c, int ev, void *ev_data) {
 int cp_server_run(const cp_server_cfg_t *cfg) {
     if (!cfg) return -1;
 
-    if (cfg->verbose_path && cfg->verbose_path[0]) {
+    /* verbose_path non-NULL enables profiling; "" => auto timestamp under profiles/ */
+    if (cfg->verbose_path) {
         if (cp_profile_open(cfg->verbose_path) != 0) return -1;
     }
 

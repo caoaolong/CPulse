@@ -2,5 +2,6 @@
 build
 header.json
 cpulse.log
+profiles/*-verbose.jsonl
 
 *.log

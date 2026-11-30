@@ -8,7 +8,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+
+#if defined(_WIN32) && !defined(__CYGWIN__)
+#include <direct.h>
+#define CP_MKDIR(path) _mkdir(path)
+#else
+#define CP_MKDIR(path) mkdir((path), 0755)
+#endif
 
 #define CP_PROFILE_MAX_LAYERS 128
 #define CP_PROFILE_MAX_STAGES 32
@@ -25,6 +33,7 @@ typedef struct {
 
 static FILE           *s_fp;
 static int             s_on;
+static char            s_path[1024];
 static size_t          s_pos;
 static uint32_t        s_tok;
 static char            s_device[16];
@@ -40,18 +49,66 @@ double cp_profile_now_ms(void) {
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
 }
 
+const char *cp_profile_path(void) {
+    return s_on ? s_path : NULL;
+}
+
+static int ensure_dir(const char *dir) {
+    struct stat st;
+    if (stat(dir, &st) == 0) {
+        if (S_ISDIR(st.st_mode)) return 0;
+        fprintf(stderr, "profile: '%s' exists but is not a directory\n", dir);
+        return -1;
+    }
+    if (CP_MKDIR(dir) != 0) {
+        fprintf(stderr, "profile: cannot mkdir '%s'\n", dir);
+        return -1;
+    }
+    return 0;
+}
+
+static int build_auto_path(char *out, size_t cap) {
+    if (ensure_dir(CP_PROFILE_DIR) != 0) return -1;
+    time_t now = time(NULL);
+    struct tm tmv;
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    localtime_s(&tmv, &now);
+#else
+    localtime_r(&now, &tmv);
+#endif
+    char stamp[32];
+    if (strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv) == 0)
+        return -1;
+    snprintf(out, cap, "%s/%s-verbose.jsonl", CP_PROFILE_DIR, stamp);
+    return 0;
+}
+
 int cp_profile_open(const char *path) {
     cp_profile_close();
-    if (!path || !path[0]) return 0;
-    s_fp = fopen(path, "a");
+    if (!path) return 0;
+
+    char auto_path[1024];
+    const char *use = path;
+    if (path[0] == '\0') {
+        if (build_auto_path(auto_path, sizeof auto_path) != 0) {
+            printf("profile: failed to build auto path under %s/\n",
+                   CP_PROFILE_DIR);
+            fflush(stdout);
+            return -1;
+        }
+        use = auto_path;
+    }
+
+    s_fp = fopen(use, "a");
     if (!s_fp) {
-        fprintf(stderr, "profile: cannot open '%s'\n", path);
-        printf("profile: cannot open '%s'\n", path);
+        fprintf(stderr, "profile: cannot open '%s'\n", use);
+        printf("profile: cannot open '%s'\n", use);
         fflush(stdout);
         return -1;
     }
+    snprintf(s_path, sizeof s_path, "%s", use);
     s_on = 1;
-    printf("profile: writing JSONL to %s\n", path);
+    printf("profile: writing JSONL to %s\n", s_path);
     fflush(stdout);
     return 0;
 }
@@ -62,6 +119,7 @@ void cp_profile_close(void) {
         s_fp = NULL;
     }
     s_on = 0;
+    s_path[0] = '\0';
     s_ntop = 0;
     s_nlayers = 0;
 }
@@ -86,7 +144,6 @@ void cp_profile_step_begin(size_t pos, uint32_t tok, const char *device,
 
 static void add_kv(cp_prof_kv_t *arr, int *n, const char *stage, double ms) {
     if (!stage || *n >= CP_PROFILE_MAX_STAGES) return;
-    /* accumulate duplicate stage names in the same bucket */
     for (int i = 0; i < *n; i++) {
         if (strcmp(arr[i].name, stage) == 0) {
             arr[i].ms += ms;

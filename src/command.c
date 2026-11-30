@@ -14,6 +14,7 @@
 #include "safetensors.h"
 #include "profile.h"
 #include "server.h"
+
 #include "t5/config.h"
 #include "t5/encoder.h"
 #include "t5/generate.h"
@@ -270,7 +271,8 @@ void cp_cmd_help(const char *prog) {
     printf("  --seed <u>                RNG seed when not greedy\n");
     printf("  --gpu                     run the forward pass on CUDA (required; no CPU fallback)\n");
     printf("  --verbose[=path]          append per-token stage timings JSONL\n");
-    printf("                            (default path: verbose_profile.jsonl)\n");
+    printf("                            default: %s/YYYYMMDD-HHMMSS-verbose.jsonl\n",
+           CP_PROFILE_DIR);
     printf("  --serve                   OpenAI HTTP API; no preload, list from "
            "--models-dir\n");
     printf("  --port <n>                listen port with --serve (default %d)\n",

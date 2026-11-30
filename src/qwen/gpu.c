@@ -19,6 +19,8 @@
 
 static cp_gpu_module_t s_mod;
 static cp_gpu_fn_t s_matvec;
+static cp_gpu_fn_t s_matvec2;  /* fused dual matvec (shared x reads) */
+static cp_gpu_fn_t s_matvec_qkv; /* fused q/k/v matvec (shared x reads) */
 static cp_gpu_fn_t s_k_embed, s_k_bias, s_k_rms, s_k_rope, s_k_ascore,
                    s_k_asoft, s_k_av, s_k_swiglu, s_k_add;
 static int s_qwen_ready;
@@ -30,7 +32,12 @@ void gpu_forward_free(void);
 
 /* All kernels in one NVRTC module. matvec_bf16 stays byte-identical to
  * the original gputest kernel (CPU-parity baseline). The rest mirror the
- * exact summation order of their cp_* CPU counterparts in ops.c. */
+ * exact summation order of their cp_* CPU counterparts in ops.c.
+ *
+ * matvec_bf16_2 / matvec_bf16_qkv fuse several row-projections that share
+ * the same x, so each thread loads x[c] once per column instead of once
+ * per separate kernel launch. Accumulators still follow left-to-right
+ * bf16->fp32 * x order (same as cp_matvec). */
 static const char *kKernelSrc =
     "extern \"C\" __global__ void matvec_bf16(float *y, const unsigned short *W,\n"
     "                                       const float *x, int rows, int cols) {\n"
@@ -43,6 +50,53 @@ static const char *kKernelSrc =
     "        acc += __uint_as_float(u) * x[c];\n"
     "    }\n"
     "    y[r] = acc;\n"
+    "}\n"
+    "extern \"C\" __global__ void matvec_bf16_2(float *y1, const unsigned short *W1,\n"
+    "                                         float *y2, const unsigned short *W2,\n"
+    "                                         const float *x, int rows, int cols) {\n"
+    "    int r = blockIdx.x * blockDim.x + threadIdx.x;\n"
+    "    if (r >= rows) return;\n"
+    "    float a1 = 0.0f, a2 = 0.0f;\n"
+    "    const unsigned short *row1 = W1 + (size_t)r * (size_t)cols;\n"
+    "    const unsigned short *row2 = W2 + (size_t)r * (size_t)cols;\n"
+    "    for (int c = 0; c < cols; c++) {\n"
+    "        float xv = x[c];\n"
+    "        unsigned int u1 = (unsigned int)row1[c] << 16;\n"
+    "        unsigned int u2 = (unsigned int)row2[c] << 16;\n"
+    "        a1 += __uint_as_float(u1) * xv;\n"
+    "        a2 += __uint_as_float(u2) * xv;\n"
+    "    }\n"
+    "    y1[r] = a1;\n"
+    "    y2[r] = a2;\n"
+    "}\n"
+    "extern \"C\" __global__ void matvec_bf16_qkv(float *q, const unsigned short *Wq,\n"
+    "                                           float *k, const unsigned short *Wk,\n"
+    "                                           float *v, const unsigned short *Wv,\n"
+    "                                           const float *x, int H, int kv_dim,\n"
+    "                                           int cols) {\n"
+    "    int r = blockIdx.x * blockDim.x + threadIdx.x;\n"
+    "    int do_q = (r < H);\n"
+    "    int do_kv = (r < kv_dim);\n"
+    "    if (!do_q && !do_kv) return;\n"
+    "    float aq = 0.0f, ak = 0.0f, av = 0.0f;\n"
+    "    const unsigned short *rq = do_q ? Wq + (size_t)r * (size_t)cols : 0;\n"
+    "    const unsigned short *rk = do_kv ? Wk + (size_t)r * (size_t)cols : 0;\n"
+    "    const unsigned short *rv = do_kv ? Wv + (size_t)r * (size_t)cols : 0;\n"
+    "    for (int c = 0; c < cols; c++) {\n"
+    "        float xv = x[c];\n"
+    "        if (do_q) {\n"
+    "            unsigned int u = (unsigned int)rq[c] << 16;\n"
+    "            aq += __uint_as_float(u) * xv;\n"
+    "        }\n"
+    "        if (do_kv) {\n"
+    "            unsigned int uk = (unsigned int)rk[c] << 16;\n"
+    "            unsigned int uv = (unsigned int)rv[c] << 16;\n"
+    "            ak += __uint_as_float(uk) * xv;\n"
+    "            av += __uint_as_float(uv) * xv;\n"
+    "        }\n"
+    "    }\n"
+    "    if (do_q) q[r] = aq;\n"
+    "    if (do_kv) { k[r] = ak; v[r] = av; }\n"
     "}\n"
     "extern \"C\" __global__ void embed_row(float *h, const unsigned short *E,\n"
     "                                       int tok, int H) {\n"
@@ -146,6 +200,8 @@ static int load_qwen_kernels(void) {
         cp_gpu_fn_t *fn;
     } k_syms[] = {
         {"matvec_bf16", &s_matvec},
+        {"matvec_bf16_2", &s_matvec2},
+        {"matvec_bf16_qkv", &s_matvec_qkv},
         {"embed_row", &s_k_embed},
         {"add_bf16_bias", &s_k_bias},
         {"rmsnorm", &s_k_rms},
@@ -188,7 +244,8 @@ void gpu_shutdown(void) {
         cp_gpu_rt_module_unload(s_mod);
         s_mod = NULL;
     }
-    s_matvec = s_k_embed = s_k_bias = s_k_rms = s_k_rope = NULL;
+    s_matvec = s_matvec2 = s_matvec_qkv = NULL;
+    s_k_embed = s_k_bias = s_k_rms = s_k_rope = NULL;
     s_k_ascore = s_k_asoft = s_k_av = s_k_swiglu = s_k_add = NULL;
     s_qwen_ready = 0;
     cp_gpu_rt_shutdown();
@@ -495,22 +552,18 @@ const float *gpu_forward_step(uint32_t tok, size_t pos) {
         pv_layer(Li, "attn_rms", t);
 
         t = pv_begin();
-        {   /* q = matvec(q_w, xn) + q_b */
-            rows = Hi; cols = Hi;
-            void *a[] = { &g->q, &lw->q_w, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(Hi), 256, a) != 0) goto fail;
+        {   /* q,k,v = fused matvec(xn); biases still separate */
+            int kvd = (int)g->kv_dim;
+            cols = Hi;
+            void *a[] = { &g->q, &lw->q_w, &g->kv_k, &lw->k_w,
+                          &g->kv_v, &lw->v_w, &g->xn, &Hi, &kvd, &cols };
+            unsigned grid = GRD((size_t)(Hi > kvd ? Hi : kvd));
+            if (kl(s_matvec_qkv, grid, 256, a) != 0) goto fail;
             void *b[] = { &g->q, &lw->q_b, &Hi };
             if (kl(s_k_bias, GRD(Hi), 256, b) != 0) goto fail;
-        }
-        {   /* k, v */
-            rows = (int)g->kv_dim; cols = Hi;
-            void *a[] = { &g->kv_k, &lw->k_w, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(g->kv_dim), 256, a) != 0) goto fail;
-            void *b[] = { &g->kv_k, &lw->k_b, &rows };
-            if (kl(s_k_bias, GRD(g->kv_dim), 256, b) != 0) goto fail;
-            void *c[] = { &g->kv_v, &lw->v_w, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(g->kv_dim), 256, c) != 0) goto fail;
-            void *d[] = { &g->kv_v, &lw->v_b, &rows };
+            void *c[] = { &g->kv_k, &lw->k_b, &kvd };
+            if (kl(s_k_bias, GRD(g->kv_dim), 256, c) != 0) goto fail;
+            void *d[] = { &g->kv_v, &lw->v_b, &kvd };
             if (kl(s_k_bias, GRD(g->kv_dim), 256, d) != 0) goto fail;
         }
         pv_layer(Li, "qkv", t);
@@ -577,10 +630,9 @@ const float *gpu_forward_step(uint32_t tok, size_t pos) {
         t = pv_begin();
         {
             rows = Ii; cols = Hi;
-            void *a[] = { &g->gbuf, &lw->gate, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(Ii), 256, a) != 0) goto fail;
-            void *b[] = { &g->ubuf, &lw->up, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(Ii), 256, b) != 0) goto fail;
+            void *a[] = { &g->gbuf, &lw->gate, &g->ubuf, &lw->up,
+                          &g->xn, &rows, &cols };
+            if (kl(s_matvec2, GRD(Ii), 256, a) != 0) goto fail;
         }
         pv_layer(Li, "gate_up", t);
 

@@ -30,7 +30,7 @@ typedef struct {
     int         use_gpu;
     int         serve;       /* 1 => OpenAI-compatible HTTP server */
     int         port;        /* HTTP listen port when serve != 0 */
-    const char *verbose_path; /* NULL=off; set by --verbose[=path] */
+    const char *verbose_path; /* NULL=off; ""=auto under profiles/ */
     cp_sample_cfg_t sample;  /* temperature / top-k / top-p / seed */
 } cp_cli_t;
 

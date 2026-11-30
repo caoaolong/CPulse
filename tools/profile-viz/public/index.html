@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CPulse Profile Viz</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg"></div>
+  <header class="top">
+    <div class="brand">
+      <p class="eyebrow">CPulse</p>
+      <h1>Profile Viz</h1>
+    </div>
+    <p class="lede">分析 <code>--verbose</code> 写出的 JSONL：支持多文件叠图对比，可指定基准看相对差。</p>
+  </header>
+
+  <main class="layout">
+    <aside class="rail">
+      <h2>Profiles</h2>
+      <p class="hint rail-hint">勾选加入对比（最多 6 个），点「基准」设对照；点文件名设热力焦点。</p>
+      <button type="button" id="btn-refresh" class="ghost">刷新列表</button>
+      <ul id="file-list" class="file-list"></ul>
+      <label class="upload">
+        <span>或本地打开（加入对比）</span>
+        <input type="file" id="file-input" accept=".jsonl,application/jsonl,text/plain" multiple />
+      </label>
+      <div id="compare-bar" class="compare-bar" hidden>
+        <button type="button" id="btn-clear" class="ghost">清空对比</button>
+        <button type="button" id="btn-clear-base" class="ghost">取消基准</button>
+      </div>
+      <p id="status" class="status"></p>
+    </aside>
+
+    <section class="panel">
+      <div class="stats" id="stats"></div>
+      <div id="legend" class="legend"></div>
+
+      <article class="block">
+        <h2>Token 总耗时</h2>
+        <p class="hint">横轴 token 序号，纵轴 total_ms；多文件叠线</p>
+        <canvas id="chart-total" width="960" height="280"></canvas>
+      </article>
+
+      <article class="block">
+        <h2>Stage 平均耗时</h2>
+        <p class="hint">同 stage 分组并排；有基准时右侧显示相对差</p>
+        <canvas id="chart-stages" width="960" height="360"></canvas>
+      </article>
+
+      <article class="block">
+        <h2>按层 × Stage 热力</h2>
+        <p class="hint" id="heat-hint">颜色越亮越慢（相对该图最大值）</p>
+        <canvas id="chart-heat" width="960" height="420"></canvas>
+      </article>
+
+      <article class="block" id="block-delta-heat" hidden>
+        <h2>Δ 热力（对照 − 基准）</h2>
+        <p class="hint">绿更快、红更慢；选中非基准 run 时显示相对基准的层差</p>
+        <canvas id="chart-heat-delta" width="960" height="420"></canvas>
+      </article>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
