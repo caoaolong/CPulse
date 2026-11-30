@@ -7,6 +7,7 @@
 
 #include "qwen/gpu.h"
 #include "gpu_runtime.h"
+#include "profile.h"
 
 #include <limits.h>
 #include <math.h>
@@ -167,10 +168,15 @@ static int load_qwen_kernels(void) {
 int gpu_init(void) {
     if (s_qwen_ready) return 0;
     if (cp_gpu_rt_init() != 0) return -1;
+    fprintf(stdout, "gpu: compiling Qwen kernels...\n");
+    fflush(stdout);
     if (load_qwen_kernels() != 0) {
+        fprintf(stdout, "gpu: Qwen kernel load failed\n");
+        fflush(stdout);
         gpu_shutdown();
         return -1;
     }
+    fprintf(stdout, "gpu: Qwen kernels ready\n");
     fflush(stdout);
     s_qwen_ready = 1;
     return 0;
@@ -271,6 +277,25 @@ static gfwd_t *g_fwd;
 
 static int kl(cp_gpu_fn_t f, unsigned grid, unsigned block, void **args) {
     return cp_gpu_rt_launch(f, grid, block, args);
+}
+
+/* verbose: sync so stage ms reflect device work */
+static double pv_begin(void) {
+    if (!cp_profile_on()) return 0.0;
+    (void)cp_gpu_rt_sync();
+    return cp_profile_now_ms();
+}
+
+static void pv_top(const char *name, double t0) {
+    if (!cp_profile_on()) return;
+    (void)cp_gpu_rt_sync();
+    cp_profile_add(name, cp_profile_now_ms() - t0);
+}
+
+static void pv_layer(int L, const char *name, double t0) {
+    if (!cp_profile_on()) return;
+    (void)cp_gpu_rt_sync();
+    cp_profile_layer_add(L, name, cp_profile_now_ms() - t0);
 }
 
 static int dev_upload(cp_dptr_t *d, const void *src, size_t bytes) {
@@ -447,45 +472,61 @@ const float *gpu_forward_step(uint32_t tok, size_t pos) {
     int pos_i = (int)pos, tok_i = (int)tok;
     float scale = 1.0f / sqrtf((float)g->head_dim);
     int rows, cols;
+    double t;
 
+    cp_profile_step_begin(pos, tok, "gpu", (int)g->n_layers);
+
+    t = pv_begin();
     {   /* h = embed[tok] */
         void *a[] = { &g->h, &g->embed, &tok_i, &Hi };
-        if (kl(s_k_embed, GRD(g->H), 256, a) != 0) return NULL;
+        if (kl(s_k_embed, GRD(g->H), 256, a) != 0) goto fail;
     }
+    pv_top("embed", t);
 
     for (uint32_t L = 0; L < g->n_layers; L++) {
         glay_t *lw = &g->lay[L];
+        int Li = (int)L;
 
+        t = pv_begin();
         {   /* xn = rmsnorm(h, in_ln) */
             void *a[] = { &g->xn, &g->h, &lw->in_ln, &Hi, &g->eps };
-            if (kl(s_k_rms, 1, 1, a) != 0) return NULL;
+            if (kl(s_k_rms, 1, 1, a) != 0) goto fail;
         }
+        pv_layer(Li, "attn_rms", t);
+
+        t = pv_begin();
         {   /* q = matvec(q_w, xn) + q_b */
             rows = Hi; cols = Hi;
             void *a[] = { &g->q, &lw->q_w, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(Hi), 256, a) != 0) return NULL;
+            if (kl(s_matvec, GRD(Hi), 256, a) != 0) goto fail;
             void *b[] = { &g->q, &lw->q_b, &Hi };
-            if (kl(s_k_bias, GRD(Hi), 256, b) != 0) return NULL;
+            if (kl(s_k_bias, GRD(Hi), 256, b) != 0) goto fail;
         }
         {   /* k, v */
             rows = (int)g->kv_dim; cols = Hi;
             void *a[] = { &g->kv_k, &lw->k_w, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(g->kv_dim), 256, a) != 0) return NULL;
+            if (kl(s_matvec, GRD(g->kv_dim), 256, a) != 0) goto fail;
             void *b[] = { &g->kv_k, &lw->k_b, &rows };
-            if (kl(s_k_bias, GRD(g->kv_dim), 256, b) != 0) return NULL;
+            if (kl(s_k_bias, GRD(g->kv_dim), 256, b) != 0) goto fail;
             void *c[] = { &g->kv_v, &lw->v_w, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(g->kv_dim), 256, c) != 0) return NULL;
+            if (kl(s_matvec, GRD(g->kv_dim), 256, c) != 0) goto fail;
             void *d[] = { &g->kv_v, &lw->v_b, &rows };
-            if (kl(s_k_bias, GRD(g->kv_dim), 256, d) != 0) return NULL;
+            if (kl(s_k_bias, GRD(g->kv_dim), 256, d) != 0) goto fail;
         }
+        pv_layer(Li, "qkv", t);
+
+        t = pv_begin();
         {   /* rope on q (all heads) and k (kv heads only) */
             void *a[] = { &g->q, &nh_i, &hd_i, &pos_i, &g->theta };
             if (kl(s_k_rope, GRD((size_t)g->n_heads * (g->head_dim / 2)), 256, a) != 0)
-                return NULL;
+                goto fail;
             void *b[] = { &g->kv_k, &nkv_i, &hd_i, &pos_i, &g->theta };
             if (kl(s_k_rope, GRD((size_t)g->kv_heads * (g->head_dim / 2)), 256, b) != 0)
-                return NULL;
+                goto fail;
         }
+        pv_layer(Li, "rope", t);
+
+        t = pv_begin();
         {   /* cache push (DtoD at the token's slot) */
             cp_dptr_t dk =
                     g->kc[L] + (cp_dptr_t)(pos * g->kv_dim * sizeof(float));
@@ -496,59 +537,98 @@ const float *gpu_forward_step(uint32_t tok, size_t pos) {
                 cp_gpu_rt_copy_d2d(dv, g->kv_v, g->kv_dim * sizeof(float)) !=
                         0) {
                 fprintf(stderr, "gpu: kv push failed\n");
-                return NULL;
+                goto fail;
             }
         }
+        pv_layer(Li, "kv_push", t);
+
+        t = pv_begin();
         {   /* attention: scores -> softmax (in place) -> weighted v */
             size_t n = (size_t)g->n_heads * (pos + 1);
             void *a[] = { &g->score, &g->q, &g->kc[L],
                           &nh_i, &nkv_i, &hd_i, &pos_i, &scale };
-            if (kl(s_k_ascore, GRD(n), 256, a) != 0) return NULL;
+            if (kl(s_k_ascore, GRD(n), 256, a) != 0) goto fail;
             void *b[] = { &g->score, &nh_i, &pos_i };
-            if (kl(s_k_asoft, 1, (unsigned)g->n_heads, b) != 0) return NULL;
+            if (kl(s_k_asoft, 1, (unsigned)g->n_heads, b) != 0) goto fail;
             void *c[] = { &g->attn, &g->score, &g->vc[L],
                           &nh_i, &nkv_i, &hd_i, &pos_i };
             if (kl(s_k_av, GRD((size_t)g->n_heads * g->head_dim), 256, c) != 0)
-                return NULL;
+                goto fail;
         }
+        pv_layer(Li, "attn", t);
+
+        t = pv_begin();
         {   /* h += matvec(o_w, attn) */
             rows = Hi; cols = Hi;
             void *a[] = { &g->proj, &lw->o_w, &g->attn, &rows, &cols };
-            if (kl(s_matvec, GRD(Hi), 256, a) != 0) return NULL;
+            if (kl(s_matvec, GRD(Hi), 256, a) != 0) goto fail;
             void *b[] = { &g->h, &g->proj, &Hi };
-            if (kl(s_k_add, GRD(Hi), 256, b) != 0) return NULL;
+            if (kl(s_k_add, GRD(Hi), 256, b) != 0) goto fail;
         }
+        pv_layer(Li, "o_proj", t);
+
+        t = pv_begin();
         {   /* xn = rmsnorm(h, post_ln) */
             void *a[] = { &g->xn, &g->h, &lw->post_ln, &Hi, &g->eps };
-            if (kl(s_k_rms, 1, 1, a) != 0) return NULL;
+            if (kl(s_k_rms, 1, 1, a) != 0) goto fail;
         }
-        {   /* mlp: gbuf/ubuf = matvec, abuf = swiglu, proj = down */
+        pv_layer(Li, "mlp_rms", t);
+
+        t = pv_begin();
+        {
             rows = Ii; cols = Hi;
             void *a[] = { &g->gbuf, &lw->gate, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(Ii), 256, a) != 0) return NULL;
+            if (kl(s_matvec, GRD(Ii), 256, a) != 0) goto fail;
             void *b[] = { &g->ubuf, &lw->up, &g->xn, &rows, &cols };
-            if (kl(s_matvec, GRD(Ii), 256, b) != 0) return NULL;
+            if (kl(s_matvec, GRD(Ii), 256, b) != 0) goto fail;
+        }
+        pv_layer(Li, "gate_up", t);
+
+        t = pv_begin();
+        {
             void *c[] = { &g->abuf, &g->gbuf, &g->ubuf, &Ii };
-            if (kl(s_k_swiglu, GRD(Ii), 256, c) != 0) return NULL;
+            if (kl(s_k_swiglu, GRD(Ii), 256, c) != 0) goto fail;
+        }
+        pv_layer(Li, "swiglu", t);
+
+        t = pv_begin();
+        {
             rows = Hi; cols = Ii;
             void *d[] = { &g->proj, &lw->down, &g->abuf, &rows, &cols };
-            if (kl(s_matvec, GRD(Hi), 256, d) != 0) return NULL;
+            if (kl(s_matvec, GRD(Hi), 256, d) != 0) goto fail;
             void *e[] = { &g->h, &g->proj, &Hi };
-            if (kl(s_k_add, GRD(Hi), 256, e) != 0) return NULL;
+            if (kl(s_k_add, GRD(Hi), 256, e) != 0) goto fail;
         }
+        pv_layer(Li, "down", t);
     }
 
-    {   /* logits = matvec(embed_table, rmsnorm(h, final_ln)) */
+    t = pv_begin();
+    {
         void *a[] = { &g->xn, &g->h, &g->final_ln, &Hi, &g->eps };
-        if (kl(s_k_rms, 1, 1, a) != 0) return NULL;
+        if (kl(s_k_rms, 1, 1, a) != 0) goto fail;
+    }
+    pv_top("final_rms", t);
+
+    t = pv_begin();
+    {
         rows = Vi; cols = Hi;
         void *b[] = { &g->logits, &g->embed, &g->xn, &rows, &cols };
-        if (kl(s_matvec, GRD(Vi), 256, b) != 0) return NULL;
+        if (kl(s_matvec, GRD(Vi), 256, b) != 0) goto fail;
     }
+    pv_top("lm_head", t);
+
+    t = pv_begin();
     if (cp_gpu_rt_download(g->hlogits, g->logits,
                            (size_t)g->V * sizeof(float)) != 0) {
         fprintf(stderr, "gpu: logits download failed\n");
-        return NULL;
+        goto fail;
     }
+    pv_top("logits_d2h", t);
+
+    cp_profile_step_end();
     return g->hlogits;
+
+fail:
+    cp_profile_step_end();
+    return NULL;
 }

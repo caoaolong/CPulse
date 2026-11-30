@@ -28,9 +28,9 @@ typedef struct cp_forward cp_forward_t;
 
 /*
  * Allocate per-layer KV caches and scratch buffers. When use_gpu != 0
- * the weights are additionally uploaded once and every step runs on
- * the GPU (kv caches and intermediates stay on device); if the GPU
- * bring-up fails the function warns and stays on the CPU path.
+ * the weights are uploaded once and every step runs on the GPU (kv
+ * caches and intermediates stay on device). GPU bring-up failure is
+ * fatal: no CPU fallback; returns -1.
  * Returns 0 on success; on failure prints a diagnostic, frees
  * everything and returns -1 (*out stays NULL).
  */

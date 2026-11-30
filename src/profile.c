@@ -1,0 +1,154 @@
+/*
+ * profile.c - JSONL per-token stage timings (see profile.h)
+ */
+
+#include "profile.h"
+#include "cJSON.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define CP_PROFILE_MAX_LAYERS 128
+#define CP_PROFILE_MAX_STAGES 32
+
+typedef struct {
+    char   name[32];
+    double ms;
+} cp_prof_kv_t;
+
+typedef struct {
+    cp_prof_kv_t kv[CP_PROFILE_MAX_STAGES];
+    int          n;
+} cp_prof_layer_t;
+
+static FILE           *s_fp;
+static int             s_on;
+static size_t          s_pos;
+static uint32_t        s_tok;
+static char            s_device[16];
+static double          s_t0;
+static cp_prof_kv_t    s_top[CP_PROFILE_MAX_STAGES];
+static int             s_ntop;
+static cp_prof_layer_t s_layers[CP_PROFILE_MAX_LAYERS];
+static int             s_nlayers;
+
+double cp_profile_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
+
+int cp_profile_open(const char *path) {
+    cp_profile_close();
+    if (!path || !path[0]) return 0;
+    s_fp = fopen(path, "a");
+    if (!s_fp) {
+        fprintf(stderr, "profile: cannot open '%s'\n", path);
+        printf("profile: cannot open '%s'\n", path);
+        fflush(stdout);
+        return -1;
+    }
+    s_on = 1;
+    printf("profile: writing JSONL to %s\n", path);
+    fflush(stdout);
+    return 0;
+}
+
+void cp_profile_close(void) {
+    if (s_fp) {
+        fclose(s_fp);
+        s_fp = NULL;
+    }
+    s_on = 0;
+    s_ntop = 0;
+    s_nlayers = 0;
+}
+
+int cp_profile_on(void) {
+    return s_on;
+}
+
+void cp_profile_step_begin(size_t pos, uint32_t tok, const char *device,
+                           int n_layers) {
+    if (!s_on) return;
+    s_pos = pos;
+    s_tok = tok;
+    snprintf(s_device, sizeof s_device, "%s", device ? device : "?");
+    s_t0 = cp_profile_now_ms();
+    s_ntop = 0;
+    s_nlayers = n_layers;
+    if (s_nlayers > CP_PROFILE_MAX_LAYERS) s_nlayers = CP_PROFILE_MAX_LAYERS;
+    if (s_nlayers < 0) s_nlayers = 0;
+    for (int i = 0; i < s_nlayers; i++) s_layers[i].n = 0;
+}
+
+static void add_kv(cp_prof_kv_t *arr, int *n, const char *stage, double ms) {
+    if (!stage || *n >= CP_PROFILE_MAX_STAGES) return;
+    /* accumulate duplicate stage names in the same bucket */
+    for (int i = 0; i < *n; i++) {
+        if (strcmp(arr[i].name, stage) == 0) {
+            arr[i].ms += ms;
+            return;
+        }
+    }
+    snprintf(arr[*n].name, sizeof arr[*n].name, "%s", stage);
+    arr[*n].ms = ms;
+    (*n)++;
+}
+
+void cp_profile_add(const char *stage, double ms) {
+    if (!s_on) return;
+    add_kv(s_top, &s_ntop, stage, ms);
+}
+
+void cp_profile_layer_add(int layer, const char *stage, double ms) {
+    if (!s_on || layer < 0 || layer >= s_nlayers) return;
+    add_kv(s_layers[layer].kv, &s_layers[layer].n, stage, ms);
+}
+
+void cp_profile_step_end(void) {
+    if (!s_on || !s_fp) return;
+
+    double total = cp_profile_now_ms() - s_t0;
+    cJSON *root = cJSON_CreateObject();
+    cJSON *stages = cJSON_CreateObject();
+    cJSON *layers = cJSON_CreateArray();
+    if (!root || !stages || !layers) {
+        cJSON_Delete(root);
+        cJSON_Delete(stages);
+        cJSON_Delete(layers);
+        return;
+    }
+
+    cJSON_AddNumberToObject(root, "pos", (double)s_pos);
+    cJSON_AddNumberToObject(root, "tok", (double)s_tok);
+    cJSON_AddStringToObject(root, "device", s_device);
+    cJSON_AddNumberToObject(root, "total_ms", total);
+
+    for (int i = 0; i < s_ntop; i++)
+        cJSON_AddNumberToObject(stages, s_top[i].name, s_top[i].ms);
+
+    for (int L = 0; L < s_nlayers; L++) {
+        cJSON *lo = cJSON_CreateObject();
+        if (!lo) continue;
+        cJSON_AddNumberToObject(lo, "L", L);
+        for (int i = 0; i < s_layers[L].n; i++)
+            cJSON_AddNumberToObject(lo, s_layers[L].kv[i].name,
+                                    s_layers[L].kv[i].ms);
+        cJSON_AddItemToArray(layers, lo);
+    }
+    cJSON_AddItemToObject(stages, "layers", layers);
+    cJSON_AddItemToObject(root, "stages", stages);
+
+    char *line = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (line) {
+        fprintf(s_fp, "%s\n", line);
+        fflush(s_fp);
+        free(line);
+    }
+    s_ntop = 0;
+    s_nlayers = 0;
+}

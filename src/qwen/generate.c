@@ -10,6 +10,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 /* Qwen chat end marker; kept as a hard stop alongside cfg->eos_token_id. */
 #define CP_IM_END_ID 151645u
@@ -18,6 +19,12 @@ struct cp_session {
     const cp_config_t  *cfg;
     cp_forward_t       *fw;
 };
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
 
 static int is_stop_id(const cp_config_t *cfg, uint32_t id) {
     return id == cfg->eos_token_id || id == CP_IM_END_ID;
@@ -74,6 +81,7 @@ int cp_generate(cp_session_t *s,
         return -1;
     }
 
+    double t0 = now_ms();
     for (size_t i = 0; i < prompt_n; i++) {
         logits = cp_forward_step(s->fw, prompt[i], i);
         if (!logits) {
@@ -82,13 +90,30 @@ int cp_generate(cp_session_t *s,
             return -1;
         }
     }
+    double prefill_ms = now_ms() - t0;
+    /* stdout: VS Code cppdbg Debug Console often drops stderr */
+    printf("gen: prefill tokens=%zu ms=%.2f\n", prompt_n, prefill_ms);
+    fflush(stdout);
 
     int n_gen = 0;
     size_t pos = prompt_n;
     uint32_t next = cp_sampler_next(smp, logits, cfg->vocab_size);
 
+    /* token#1 ms = prefill + first sample (TTFT); later = decode step + sample */
+    double t_token = t0;
+    double decode_sum_ms = 0.0;
+    int decode_n = 0;
+
     for (int g = 0; g < max_new; g++) {
         if (is_stop_id(cfg, next)) break;
+
+        double token_ms = now_ms() - t_token;
+        printf("gen: token#%d id=%u ms=%.2f\n", n_gen + 1, next, token_ms);
+        fflush(stdout);
+        if (n_gen > 0) {
+            decode_sum_ms += token_ms;
+            decode_n++;
+        }
 
         if (out_ids && (size_t)n_gen < out_cap) {
             out_ids[n_gen] = next;
@@ -96,10 +121,21 @@ int cp_generate(cp_session_t *s,
         if (on_token) on_token(next, pos, userdata);
         n_gen++;
 
+        t_token = now_ms();
         logits = cp_forward_step(s->fw, next, pos++);
         if (!logits) break;
         next = cp_sampler_next(smp, logits, cfg->vocab_size);
     }
+
+    double total_ms = now_ms() - t0;
+    if (decode_n > 0) {
+        printf("gen: done n_gen=%d decode_avg_ms=%.2f total_ms=%.2f\n",
+               n_gen, decode_sum_ms / (double)decode_n, total_ms);
+    } else {
+        printf("gen: done n_gen=%d decode_avg_ms=n/a total_ms=%.2f\n",
+               n_gen, total_ms);
+    }
+    fflush(stdout);
 
     cp_sampler_free(smp);
     return n_gen;

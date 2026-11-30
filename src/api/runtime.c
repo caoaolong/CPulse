@@ -131,7 +131,14 @@ int cp_api_runtime_acquire(cp_api_ctx_t *ctx, const char *id,
         return -1;
     }
     if (cp_session_init(&rt->sess, &rt->cfg, &rt->w, ctx->use_gpu) != 0) {
-        set_err(err, err_cap, "session init failed");
+        set_err(err, err_cap,
+                ctx->use_gpu ? "GPU session init failed (--gpu required)"
+                             : "session init failed");
+        runtime_free(rt);
+        return -1;
+    }
+    if (ctx->use_gpu && !cp_session_on_gpu(rt->sess)) {
+        set_err(err, err_cap, "GPU session init failed (--gpu required)");
         runtime_free(rt);
         return -1;
     }
@@ -139,7 +146,8 @@ int cp_api_runtime_acquire(cp_api_ctx_t *ctx, const char *id,
     runtime_free(ctx->rt);
     ctx->rt = rt;
     *out = rt;
-    fprintf(stdout, "api: loaded model \"%s\" from %s\n", id, path);
+    fprintf(stdout, "api: loaded model \"%s\" from %s (%s)\n", id, path,
+            ctx->use_gpu ? "gpu" : "cpu");
     fflush(stdout);
     return 0;
 }

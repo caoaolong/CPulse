@@ -12,6 +12,7 @@
 #include "qwen/weights.h"
 #include "view.h"
 #include "safetensors.h"
+#include "profile.h"
 #include "server.h"
 #include "t5/config.h"
 #include "t5/encoder.h"
@@ -246,7 +247,8 @@ void cp_cmd_help(const char *prog) {
     printf("Usage: %s [--model <model_dir>] [--models-dir <dir>] "
            "[--routes <path>] [--input <text>] [--token <token>] "
            "[--view [out.svg]] [--max-new <n>] [--temp <f>] [--top-k <n>] "
-           "[--top-p <f>] [--seed <u>] [--gpu] [--serve] [--port <n>]\n",
+           "[--top-p <f>] [--seed <u>] [--gpu] [--verbose[=path]] "
+           "[--serve] [--port <n>]\n",
            prog);
     printf("  --model <model_dir>       path to the model directory\n");
     printf("                            (default for CLI: %s; unused by --serve)\n",
@@ -266,7 +268,9 @@ void cp_cmd_help(const char *prog) {
     printf("  --top-k <n>               keep top-k logits (0 = off, 1 = greedy)\n");
     printf("  --top-p <f>               nucleus sampling (1 = off)\n");
     printf("  --seed <u>                RNG seed when not greedy\n");
-    printf("  --gpu                     run the forward pass on CUDA (falls back to cpu)\n");
+    printf("  --gpu                     run the forward pass on CUDA (required; no CPU fallback)\n");
+    printf("  --verbose[=path]          append per-token stage timings JSONL\n");
+    printf("                            (default path: verbose_profile.jsonl)\n");
     printf("  --serve                   OpenAI HTTP API; no preload, list from "
            "--models-dir\n");
     printf("  --port <n>                listen port with --serve (default %d)\n",
@@ -773,8 +777,15 @@ static int cmd_generate(const cp_cli_t *cli) {
             return 7;
         }
         if (cli->use_gpu) {
-            printf("forward: %s\n",
-                   cp_session_on_gpu(sess) ? "gpu" : "cpu (gpu init failed)");
+            if (!cp_session_on_gpu(sess)) {
+                printf("Result: FAIL - --gpu required but session is on CPU\n");
+                cp_session_free(sess);
+                free(ids);
+                cp_tokenizer_free(tok);
+                model_bundle_free(&m);
+                return 7;
+            }
+            printf("forward: gpu\n");
         }
         if (!cp_sample_cfg_is_greedy(&cli->sample)) {
             printf("sample: temp=%.3g top_k=%d top_p=%.3g seed=%llu\n",
@@ -831,7 +842,12 @@ int cp_command_run(const cp_cli_t *cli) {
         scfg.models_dir = cli->models_dir;
         scfg.port = cli->port;
         scfg.use_gpu = cli->use_gpu;
+        scfg.verbose_path = cli->verbose_path;
         return cp_server_run(&scfg) == 0 ? 0 : 1;
+    }
+
+    if (cli->verbose_path) {
+        if (cp_profile_open(cli->verbose_path) != 0) return 1;
     }
 
     if (!cli->model_dir) return 1;

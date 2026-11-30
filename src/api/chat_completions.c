@@ -347,8 +347,11 @@ int api_chat_completions_handle(struct mg_connection *c,
     cJSON_AddStringToObject(root, "object", "chat.completion");
     cJSON_AddNumberToObject(root, "created", (double)created);
     cJSON_AddStringToObject(root, "model", jmodel->valuestring);
+    cJSON_AddStringToObject(root, "service_tier", "default");
     cJSON_AddStringToObject(message, "role", "assistant");
     cJSON_AddStringToObject(message, "content", text);
+    cJSON_AddNullToObject(message, "refusal");
+    cJSON_AddItemToObject(message, "annotations", cJSON_CreateArray());
     cJSON_AddItemToObject(ch, "message", message);
     cJSON_AddNumberToObject(ch, "index", 0);
     cJSON_AddStringToObject(ch, "finish_reason",
@@ -358,6 +361,19 @@ int api_chat_completions_handle(struct mg_connection *c,
     cJSON_AddNumberToObject(usage, "prompt_tokens", n_prompt);
     cJSON_AddNumberToObject(usage, "completion_tokens", n_gen);
     cJSON_AddNumberToObject(usage, "total_tokens", n_prompt + n_gen);
+    {
+        cJSON *ptd = cJSON_CreateObject();
+        cJSON_AddNumberToObject(ptd, "cached_tokens", 0);
+        cJSON_AddNumberToObject(ptd, "audio_tokens", 0);
+        cJSON_AddItemToObject(usage, "prompt_tokens_details", ptd);
+
+        cJSON *ctd = cJSON_CreateObject();
+        cJSON_AddNumberToObject(ctd, "reasoning_tokens", 0);
+        cJSON_AddNumberToObject(ctd, "audio_tokens", 0);
+        cJSON_AddNumberToObject(ctd, "accepted_prediction_tokens", 0);
+        cJSON_AddNumberToObject(ctd, "rejected_prediction_tokens", 0);
+        cJSON_AddItemToObject(usage, "completion_tokens_details", ctd);
+    }
     cJSON_AddItemToObject(root, "usage", usage);
 
     char *js = cJSON_PrintUnformatted(root);

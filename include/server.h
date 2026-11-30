@@ -25,6 +25,7 @@ typedef struct {
     const char *host;       /* NULL => "0.0.0.0" */
     int         port;       /* <=0 => CP_DEFAULT_SERVER_PORT */
     int         use_gpu;    /* pass through to lazy session init */
+    const char *verbose_path; /* NULL=off; JSONL stage timings */
 } cp_server_cfg_t;
 
 /*

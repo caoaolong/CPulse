@@ -112,6 +112,11 @@ int main(int argc, char **argv) {
             cli.sample.seed = (uint64_t)strtoull(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--gpu") == 0) {
             cli.use_gpu = 1;
+        } else if (strcmp(argv[i], "--verbose") == 0) {
+            cli.verbose_path = "verbose_profile.jsonl";
+        } else if (strncmp(argv[i], "--verbose=", 10) == 0) {
+            const char *p = argv[i] + 10;
+            cli.verbose_path = (p[0]) ? p : "verbose_profile.jsonl";
         } else if (strcmp(argv[i], "--serve") == 0) {
             cli.serve = 1;
         } else if (strcmp(argv[i], "--port") == 0) {

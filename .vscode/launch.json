@@ -6,14 +6,19 @@
       "type": "cppdbg",
       "request": "launch",
       "program": "${workspaceFolder}/build/debug/cpulse.exe",
-      "args": ["--serve", "--models-dir", ".cache", "--port", "8080"],
+      "args": ["--gpu", "--serve", "--models-dir", ".cache", "--port", "8080", "--verbose"],
       // "args": ["--gpu", "--model", ".cache/Qwen2.5-0.5B", "--input", "Hello,World!"],
       // "args": ["--gpu", "--model", ".cache/t5-small", "--input", "translate English to German: Hello"],
       // "args": ["--model", ".cache/t5-small", "--token", "\"translate English to German: Hello\""],
       "stopAtEntry": false,
       "internalConsoleOptions": "openOnSessionStart",
       "cwd": "${workspaceFolder}",
-      "environment": [],
+      "environment": [
+        {
+          "name": "CUDA_PATH",
+          "value": "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v12.6"
+        }
+      ],
       "externalConsole": false,
       "MIMode": "gdb",
       "miDebuggerPath": "gdb",

@@ -6,6 +6,8 @@
 
 #include "server.h"
 #include "api/ctx.h"
+#include "profile.h"
+#include "qwen/gpu.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -18,6 +20,20 @@ static void ev_handler(struct mg_connection *c, int ev, void *ev_data) {
 
 int cp_server_run(const cp_server_cfg_t *cfg) {
     if (!cfg) return -1;
+
+    if (cfg->verbose_path && cfg->verbose_path[0]) {
+        if (cp_profile_open(cfg->verbose_path) != 0) return -1;
+    }
+
+    /* --gpu: probe CUDA/NVRTC before listening; no CPU fallback. */
+    if (cfg->use_gpu) {
+        if (gpu_init() != 0) {
+            fprintf(stderr, "server: --gpu required but GPU init failed\n");
+            printf("server: --gpu required but GPU init failed\n");
+            fflush(stdout);
+            return -1;
+        }
+    }
 
     cp_api_ctx_t ctx;
     cp_api_ctx_init(&ctx, cfg->models_dir, cfg->use_gpu);

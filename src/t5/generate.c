@@ -8,6 +8,13 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
 
 struct cp_t5_session {
     const cp_t5_config_t  *cfg;
@@ -69,6 +76,7 @@ int cp_t5_generate(cp_t5_session_t *s, const uint32_t *src, size_t src_n,
     if (max_new < 0) max_new = 0;
     if ((size_t)max_new > s->max_tgt) max_new = (int)s->max_tgt;
 
+    double t0 = now_ms();
     const float *mem = cp_t5_encoder_run(s->enc, src, src_n);
     if (!mem) {
         fprintf(stderr, "cp_t5_generate: encoder failed\n");
@@ -78,6 +86,10 @@ int cp_t5_generate(cp_t5_session_t *s, const uint32_t *src, size_t src_n,
         fprintf(stderr, "cp_t5_generate: set_memory failed\n");
         return -1;
     }
+    double prefill_ms = now_ms() - t0;
+    /* stdout: VS Code cppdbg Debug Console often drops stderr */
+    printf("gen: prefill tokens=%zu ms=%.2f\n", src_n, prefill_ms);
+    fflush(stdout);
 
     const cp_t5_config_t *cfg = s->cfg;
     cp_sampler_t *smp = NULL;
@@ -88,6 +100,10 @@ int cp_t5_generate(cp_t5_session_t *s, const uint32_t *src, size_t src_n,
 
     uint32_t tok = cfg->decoder_start_token_id;
     int n_gen = 0;
+    /* token#1 ms = encoder + first decode step (TTFT); later = one step */
+    double t_token = t0;
+    double decode_sum_ms = 0.0;
+    int decode_n = 0;
 
     for (int g = 0; g < max_new; g++) {
         size_t pos = (size_t)g;
@@ -99,6 +115,14 @@ int cp_t5_generate(cp_t5_session_t *s, const uint32_t *src, size_t src_n,
         }
         uint32_t next = cp_sampler_next(smp, logits, cfg->vocab_size);
 
+        double token_ms = now_ms() - t_token;
+        printf("gen: token#%d id=%u ms=%.2f\n", n_gen + 1, next, token_ms);
+        fflush(stdout);
+        if (n_gen > 0) {
+            decode_sum_ms += token_ms;
+            decode_n++;
+        }
+
         if (out_ids && (size_t)n_gen < out_cap)
             out_ids[n_gen] = next;
         n_gen++;
@@ -108,7 +132,18 @@ int cp_t5_generate(cp_t5_session_t *s, const uint32_t *src, size_t src_n,
 
         if (on_token) on_token(next, pos, userdata);
         tok = next;
+        t_token = now_ms();
     }
+
+    double total_ms = now_ms() - t0;
+    if (decode_n > 0) {
+        printf("gen: done n_gen=%d decode_avg_ms=%.2f total_ms=%.2f\n",
+               n_gen, decode_sum_ms / (double)decode_n, total_ms);
+    } else {
+        printf("gen: done n_gen=%d decode_avg_ms=n/a total_ms=%.2f\n",
+               n_gen, total_ms);
+    }
+    fflush(stdout);
 
     cp_sampler_free(smp);
     return n_gen;
