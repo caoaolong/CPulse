@@ -70,8 +70,11 @@ static const char *kKernelSrc =
     "    y2[r] = a2;\n"
     "}\n"
     "extern \"C\" __global__ void matvec_bf16_qkv(float *q, const unsigned short *Wq,\n"
+    "                                           const unsigned short *Bq,\n"
     "                                           float *k, const unsigned short *Wk,\n"
+    "                                           const unsigned short *Bk,\n"
     "                                           float *v, const unsigned short *Wv,\n"
+    "                                           const unsigned short *Bv,\n"
     "                                           const float *x, int H, int kv_dim,\n"
     "                                           int cols) {\n"
     "    int r = blockIdx.x * blockDim.x + threadIdx.x;\n"
@@ -95,8 +98,16 @@ static const char *kKernelSrc =
     "            av += __uint_as_float(uv) * xv;\n"
     "        }\n"
     "    }\n"
-    "    if (do_q) q[r] = aq;\n"
-    "    if (do_kv) { k[r] = ak; v[r] = av; }\n"
+    "    if (do_q) {\n"
+    "        unsigned int u = (unsigned int)Bq[r] << 16;\n"
+    "        q[r] = aq + __uint_as_float(u);\n"
+    "    }\n"
+    "    if (do_kv) {\n"
+    "        unsigned int uk = (unsigned int)Bk[r] << 16;\n"
+    "        unsigned int uv = (unsigned int)Bv[r] << 16;\n"
+    "        k[r] = ak + __uint_as_float(uk);\n"
+    "        v[r] = av + __uint_as_float(uv);\n"
+    "    }\n"
     "}\n"
     "extern \"C\" __global__ void embed_row(float *h, const unsigned short *E,\n"
     "                                       int tok, int H) {\n"
@@ -112,12 +123,22 @@ static const char *kKernelSrc =
     "    unsigned int u = (unsigned int)b[i] << 16;\n"
     "    y[i] += __uint_as_float(u);\n"
     "}\n"
+    /* One block, grid-stride partials + shared-tree reduce, then parallel write.
+     * Launch with blockDim.x == 256 (matches sm[256]). */
     "extern \"C\" __global__ void rmsnorm(float *y, const float *x,\n"
     "                                    const unsigned short *w, int n, float eps) {\n"
-    "    float ss = 0.0f;\n"
-    "    for (int i = 0; i < n; i++) ss += x[i] * x[i];\n"
-    "    float inv = 1.0f / sqrtf(ss / (float)n + eps);\n"
-    "    for (int i = 0; i < n; i++) {\n"
+    "    __shared__ float sm[256];\n"
+    "    float local = 0.0f;\n"
+    "    for (int i = threadIdx.x; i < n; i += blockDim.x)\n"
+    "        local += x[i] * x[i];\n"
+    "    sm[threadIdx.x] = local;\n"
+    "    __syncthreads();\n"
+    "    for (int s = blockDim.x / 2; s > 0; s >>= 1) {\n"
+    "        if (threadIdx.x < s) sm[threadIdx.x] += sm[threadIdx.x + s];\n"
+    "        __syncthreads();\n"
+    "    }\n"
+    "    float inv = 1.0f / sqrtf(sm[0] / (float)n + eps);\n"
+    "    for (int i = threadIdx.x; i < n; i += blockDim.x) {\n"
     "        unsigned int u = (unsigned int)w[i] << 16;\n"
     "        y[i] = x[i] * inv * __uint_as_float(u);\n"
     "    }\n"
@@ -331,9 +352,15 @@ typedef struct {
 static gfwd_t *g_fwd;
 
 #define GRD(n) ((unsigned int)(((size_t)(n) + 255) / 256))
+#define RMS_BLOCK 256u
 
 static int kl(cp_gpu_fn_t f, unsigned grid, unsigned block, void **args) {
     return cp_gpu_rt_launch(f, grid, block, args);
+}
+
+static int kl_rms(void **args) {
+    /* rmsnorm kernel assumes blockDim.x == 256 (static sm[256]). */
+    return cp_gpu_rt_launch(s_k_rms, 1, RMS_BLOCK, args);
 }
 
 /* verbose: sync so stage ms reflect device work */
@@ -547,24 +574,22 @@ const float *gpu_forward_step(uint32_t tok, size_t pos) {
         t = pv_begin();
         {   /* xn = rmsnorm(h, in_ln) */
             void *a[] = { &g->xn, &g->h, &lw->in_ln, &Hi, &g->eps };
-            if (kl(s_k_rms, 1, 1, a) != 0) goto fail;
+            if (kl_rms(a) != 0) goto fail;
         }
         pv_layer(Li, "attn_rms", t);
 
         t = pv_begin();
-        {   /* q,k,v = fused matvec(xn); biases still separate */
+        {   /* q,k,v = fused matvec(xn) + bias (single launch) */
             int kvd = (int)g->kv_dim;
             cols = Hi;
-            void *a[] = { &g->q, &lw->q_w, &g->kv_k, &lw->k_w,
-                          &g->kv_v, &lw->v_w, &g->xn, &Hi, &kvd, &cols };
+            void *a[] = {
+                &g->q, &lw->q_w, &lw->q_b,
+                &g->kv_k, &lw->k_w, &lw->k_b,
+                &g->kv_v, &lw->v_w, &lw->v_b,
+                &g->xn, &Hi, &kvd, &cols,
+            };
             unsigned grid = GRD((size_t)(Hi > kvd ? Hi : kvd));
             if (kl(s_matvec_qkv, grid, 256, a) != 0) goto fail;
-            void *b[] = { &g->q, &lw->q_b, &Hi };
-            if (kl(s_k_bias, GRD(Hi), 256, b) != 0) goto fail;
-            void *c[] = { &g->kv_k, &lw->k_b, &kvd };
-            if (kl(s_k_bias, GRD(g->kv_dim), 256, c) != 0) goto fail;
-            void *d[] = { &g->kv_v, &lw->v_b, &kvd };
-            if (kl(s_k_bias, GRD(g->kv_dim), 256, d) != 0) goto fail;
         }
         pv_layer(Li, "qkv", t);
 
@@ -623,7 +648,7 @@ const float *gpu_forward_step(uint32_t tok, size_t pos) {
         t = pv_begin();
         {   /* xn = rmsnorm(h, post_ln) */
             void *a[] = { &g->xn, &g->h, &lw->post_ln, &Hi, &g->eps };
-            if (kl(s_k_rms, 1, 1, a) != 0) goto fail;
+            if (kl_rms(a) != 0) goto fail;
         }
         pv_layer(Li, "mlp_rms", t);
 
@@ -657,7 +682,7 @@ const float *gpu_forward_step(uint32_t tok, size_t pos) {
     t = pv_begin();
     {
         void *a[] = { &g->xn, &g->h, &g->final_ln, &Hi, &g->eps };
-        if (kl(s_k_rms, 1, 1, a) != 0) goto fail;
+        if (kl_rms(a) != 0) goto fail;
     }
     pv_top("final_rms", t);
 
