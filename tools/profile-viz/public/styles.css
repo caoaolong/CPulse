@@ -197,15 +197,6 @@ html, body {
 
 .compare-bar .ghost { margin: 0; }
 
-.upload {
-  display: block;
-  margin-top: 1.25rem;
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-
-.upload input { display: block; margin-top: 0.4rem; width: 100%; }
-
 .status {
   margin-top: 1rem;
   color: var(--muted);

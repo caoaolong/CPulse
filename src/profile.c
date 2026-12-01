@@ -27,18 +27,12 @@
 #define CP_MKDIR(path) mkdir((path), 0755)
 #endif
 
-#define CP_PROFILE_MAX_LAYERS 128
 #define CP_PROFILE_MAX_STAGES 32
 
 typedef struct {
     char   name[32];
     double ms;
 } cp_prof_kv_t;
-
-typedef struct {
-    cp_prof_kv_t kv[CP_PROFILE_MAX_STAGES];
-    int          n;
-} cp_prof_layer_t;
 
 static FILE           *s_fp;
 static int             s_on;
@@ -52,8 +46,6 @@ static char            s_device[16];
 static double          s_t0;
 static cp_prof_kv_t    s_top[CP_PROFILE_MAX_STAGES];
 static int             s_ntop;
-static cp_prof_layer_t s_layers[CP_PROFILE_MAX_LAYERS];
-static int             s_nlayers;
 
 double cp_profile_now_ms(void) {
     struct timespec ts;
@@ -343,7 +335,6 @@ void cp_profile_close(void) {
     s_on = 0;
     s_path[0] = '\0';
     s_ntop = 0;
-    s_nlayers = 0;
 }
 
 int cp_profile_on(void) {
@@ -352,16 +343,13 @@ int cp_profile_on(void) {
 
 void cp_profile_step_begin(size_t pos, uint32_t tok, const char *device,
                            int n_layers) {
+    (void)n_layers;
     if (!s_on) return;
     s_pos = pos;
     s_tok = tok;
     snprintf(s_device, sizeof s_device, "%s", device ? device : "?");
     s_t0 = cp_profile_now_ms();
     s_ntop = 0;
-    s_nlayers = n_layers;
-    if (s_nlayers > CP_PROFILE_MAX_LAYERS) s_nlayers = CP_PROFILE_MAX_LAYERS;
-    if (s_nlayers < 0) s_nlayers = 0;
-    for (int i = 0; i < s_nlayers; i++) s_layers[i].n = 0;
 }
 
 static void add_kv(cp_prof_kv_t *arr, int *n, const char *stage, double ms) {
@@ -383,8 +371,9 @@ void cp_profile_add(const char *stage, double ms) {
 }
 
 void cp_profile_layer_add(int layer, const char *stage, double ms) {
-    if (!s_on || layer < 0 || layer >= s_nlayers) return;
-    add_kv(s_layers[layer].kv, &s_layers[layer].n, stage, ms);
+    (void)layer;
+    /* Fold all layers into top-level stage totals (no per-layer heat). */
+    cp_profile_add(stage, ms);
 }
 
 void cp_profile_step_end(void) {
@@ -393,11 +382,9 @@ void cp_profile_step_end(void) {
     double total = cp_profile_now_ms() - s_t0;
     cJSON *root = cJSON_CreateObject();
     cJSON *stages = cJSON_CreateObject();
-    cJSON *layers = cJSON_CreateArray();
-    if (!root || !stages || !layers) {
+    if (!root || !stages) {
         cJSON_Delete(root);
         cJSON_Delete(stages);
-        cJSON_Delete(layers);
         return;
     }
 
@@ -409,16 +396,6 @@ void cp_profile_step_end(void) {
     for (int i = 0; i < s_ntop; i++)
         cJSON_AddNumberToObject(stages, s_top[i].name, s_top[i].ms);
 
-    for (int L = 0; L < s_nlayers; L++) {
-        cJSON *lo = cJSON_CreateObject();
-        if (!lo) continue;
-        cJSON_AddNumberToObject(lo, "L", L);
-        for (int i = 0; i < s_layers[L].n; i++)
-            cJSON_AddNumberToObject(lo, s_layers[L].kv[i].name,
-                                    s_layers[L].kv[i].ms);
-        cJSON_AddItemToArray(layers, lo);
-    }
-    cJSON_AddItemToObject(stages, "layers", layers);
     cJSON_AddItemToObject(root, "stages", stages);
 
     char *line = cJSON_PrintUnformatted(root);
@@ -429,5 +406,4 @@ void cp_profile_step_end(void) {
         free(line);
     }
     s_ntop = 0;
-    s_nlayers = 0;
 }

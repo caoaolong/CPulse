@@ -21,12 +21,10 @@ const fileListEl = $("file-list");
 const statsEl = $("stats");
 const legendEl = $("legend");
 const compareBarEl = $("compare-bar");
-const deltaHeatBlock = $("block-delta-heat");
 
-/** @type {{id:string,name:string,rows:any[],analysis:any,color:string,source:'server'|'upload'}[]} */
+/** @type {{id:string,name:string,rows:any[],analysis:any,color:string,source:'server'}[]} */
 let runs = [];
 let baselineId = null;
-/** heat focus when no baseline, or which non-baseline to show Δ against baseline */
 let focusId = null;
 /** server file name -> selected */
 const selectedServer = new Set();
@@ -58,6 +56,15 @@ function percentile(sorted, p) {
   return sorted[lo] * (hi - i) + sorted[hi] * (i - lo);
 }
 
+/** Sum a layer-stage from flat stages or legacy stages.layers[]. */
+function stageVal(st, name) {
+  if (st[name] != null) return Number(st[name]) || 0;
+  const layers = Array.isArray(st.layers) ? st.layers : [];
+  let sum = 0;
+  for (const layer of layers) sum += Number(layer[name]) || 0;
+  return sum;
+}
+
 function analyze(rows) {
   const totals = rows.map((r) => Number(r.total_ms) || 0);
   const sorted = [...totals].sort((a, b) => a - b);
@@ -65,47 +72,26 @@ function analyze(rows) {
 
   const stageSum = Object.create(null);
   for (const name of TOP_STAGES) stageSum[name] = 0;
-
-  const layerAcc = [];
-  let nLayers = 0;
+  for (const name of LAYER_STAGES) stageSum[name] = 0;
 
   for (const r of rows) {
     const st = r.stages || {};
     for (const name of TOP_STAGES) {
       stageSum[name] += Number(st[name]) || 0;
     }
-    const layers = Array.isArray(st.layers) ? st.layers : [];
-    nLayers = Math.max(nLayers, layers.length);
-    layers.forEach((layer, idx) => {
-      if (!layerAcc[idx]) {
-        layerAcc[idx] = Object.create(null);
-        for (const s of LAYER_STAGES) layerAcc[idx][s] = 0;
-      }
-      for (const s of LAYER_STAGES) {
-        layerAcc[idx][s] += Number(layer[s]) || 0;
-      }
-    });
+    for (const name of LAYER_STAGES) {
+      stageSum[name] += stageVal(st, name);
+    }
   }
 
   const n = rows.length || 1;
   const stageAvg = {};
-  for (const name of TOP_STAGES) stageAvg[name] = stageSum[name] / n;
-
-  for (const s of LAYER_STAGES) {
-    let sum = 0;
-    for (let L = 0; L < nLayers; L++) sum += (layerAcc[L]?.[s] || 0);
-    stageAvg[`Σ ${s}`] = sum / n;
+  for (const name of [...TOP_STAGES, ...LAYER_STAGES]) {
+    stageAvg[name] = stageSum[name] / n;
   }
-
-  const layerAvg = layerAcc.map((bucket) => {
-    const o = {};
-    for (const s of LAYER_STAGES) o[s] = (bucket[s] || 0) / n;
-    return o;
-  });
 
   const sumMs = totals.reduce((a, b) => a + b, 0);
   const mean = sumMs / n;
-  /* 每行 = 一次 decode step；吞吐 = 1000 / mean_ms */
   const tok_s = mean > 0 ? 1000 / mean : 0;
 
   return {
@@ -119,7 +105,6 @@ function analyze(rows) {
     max: sorted[sorted.length - 1] || 0,
     totals,
     stageAvg,
-    layerAvg,
   };
 }
 
@@ -134,16 +119,6 @@ function nextColor() {
 
 function getBaseline() {
   return baselineId ? runs.find((r) => r.id === baselineId) : null;
-}
-
-function getFocusRun() {
-  if (focusId) {
-    const f = runs.find((r) => r.id === focusId);
-    if (f) return f;
-  }
-  const base = getBaseline();
-  if (base) return base;
-  return runs[0] || null;
 }
 
 function ensureFocus() {
@@ -265,7 +240,9 @@ function drawLines(canvas, series) {
 function stageEntryOrder(stageAvgMap) {
   const keys = new Set();
   for (const m of stageAvgMap) {
-    for (const k of Object.keys(m)) keys.add(k);
+    for (const k of Object.keys(m)) {
+      if ((m[k] || 0) > 1e-6) keys.add(k);
+    }
   }
   return [...keys].sort((a, b) => {
     const maxA = Math.max(...stageAvgMap.map((m) => m[a] || 0));
@@ -336,78 +313,6 @@ function drawGroupedBars(canvas, labels, series, baseline) {
   });
 }
 
-function drawHeat(canvas, layerAvg, mode) {
-  const ctx = canvas.getContext("2d");
-  const dpr = window.devicePixelRatio || 1;
-  const cssW = canvas.clientWidth || 960;
-  const nL = layerAvg.length;
-  const nS = LAYER_STAGES.length;
-  const pad = { l: 56, r: 16, t: 56, b: 24 };
-  const cellW = Math.max(18, (cssW - pad.l - pad.r) / Math.max(nS, 1));
-  const cellH = Math.max(14, Math.min(28, (360 - pad.t - pad.b) / Math.max(nL, 1)));
-  const cssH = pad.t + pad.b + Math.max(nL, 1) * cellH;
-  canvas.width = Math.floor(cssW * dpr);
-  canvas.height = Math.floor(cssH * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, cssW, cssH);
-
-  if (!nL) return;
-
-  let absMax = 1e-6;
-  for (const row of layerAvg) {
-    for (const s of LAYER_STAGES) absMax = Math.max(absMax, Math.abs(row[s] || 0));
-  }
-
-  ctx.font = "11px IBM Plex Sans, sans-serif";
-  ctx.fillStyle = "#9aa890";
-  LAYER_STAGES.forEach((s, j) => {
-    ctx.save();
-    ctx.translate(pad.l + j * cellW + cellW / 2, pad.t - 10);
-    ctx.rotate(-Math.PI / 4);
-    ctx.fillText(s, 0, 0);
-    ctx.restore();
-  });
-
-  for (let i = 0; i < nL; i++) {
-    ctx.fillStyle = "#9aa890";
-    ctx.fillText(`L${i}`, 8, pad.t + i * cellH + cellH * 0.7);
-    for (let j = 0; j < nS; j++) {
-      const v = layerAvg[i][LAYER_STAGES[j]] || 0;
-      if (mode === "delta") {
-        const t = Math.max(-1, Math.min(1, v / absMax));
-        if (t >= 0) {
-          const r = Math.round(40 + t * 160);
-          const g = Math.round(40 + t * 40);
-          ctx.fillStyle = `rgb(${r},${g},${g})`;
-        } else {
-          const g = Math.round(40 + (-t) * 160);
-          const r = Math.round(40 + (-t) * 40);
-          ctx.fillStyle = `rgb(${r},${g},${r + 20})`;
-        }
-      } else {
-        const t = Math.abs(v) / absMax;
-        const g = Math.round(40 + t * 160);
-        const r = Math.round(30 + t * 90);
-        ctx.fillStyle = `rgb(${r},${g},${r + 20})`;
-      }
-      ctx.fillRect(pad.l + j * cellW + 1, pad.t + i * cellH + 1, cellW - 2, cellH - 2);
-    }
-  }
-}
-
-function layerDelta(a, b) {
-  const n = Math.max(a.length, b.length);
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const row = {};
-    for (const s of LAYER_STAGES) {
-      row[s] = (a[i]?.[s] || 0) - (b[i]?.[s] || 0);
-    }
-    out.push(row);
-  }
-  return out;
-}
-
 function renderStats() {
   if (!runs.length) {
     statsEl.innerHTML = "";
@@ -427,7 +332,6 @@ function renderStats() {
         const pctTok = base.analysis.tok_s ? (dTok / base.analysis.tok_s) * 100 : 0;
         const signMs = dMs > 0 ? "+" : "";
         const signTok = dTok > 0 ? "+" : "";
-        /* tok/s 越高越好；mean ms 越低越好 */
         const clsTok = dTok > 0.01 ? "better" : dTok < -0.01 ? "worse" : "";
         const clsMs = dMs > 0.01 ? "worse" : dMs < -0.01 ? "better" : "";
         deltaHtml = `<span class="delta ${clsTok}">vs 基准 ${signTok}${dTok.toFixed(2)} tok/s (${signTok}${pctTok.toFixed(1)}%)</span>
@@ -503,15 +407,12 @@ function renderCompare() {
   if (!runs.length) {
     drawLines($("chart-total"), []);
     drawGroupedBars($("chart-stages"), [], [], null);
-    drawHeat($("chart-heat"), [], "abs");
-    deltaHeatBlock.hidden = true;
     setStatus("未选择对比文件");
     syncListUI();
     return;
   }
 
   const base = getBaseline();
-  const focus = getFocusRun();
 
   drawLines(
     $("chart-total"),
@@ -533,23 +434,6 @@ function renderCompare() {
     })),
     base,
   );
-
-  const heatRun = base || focus;
-  $("heat-hint").textContent = base
-    ? `显示基准「${shortName(base.name)}」的绝对耗时；下方 Δ 热力为焦点相对基准`
-    : `颜色越亮越慢 · 当前焦点：${shortName(heatRun.name)}`;
-  drawHeat($("chart-heat"), heatRun.analysis.layerAvg, "abs");
-
-  if (base && focus && focus.id !== base.id) {
-    deltaHeatBlock.hidden = false;
-    drawHeat(
-      $("chart-heat-delta"),
-      layerDelta(focus.analysis.layerAvg, base.analysis.layerAvg),
-      "delta",
-    );
-  } else {
-    deltaHeatBlock.hidden = true;
-  }
 
   const names = runs.map((r) => shortName(r.name)).join(" · ");
   setStatus(`对比 ${runs.length} 个 · ${names}`);
@@ -674,16 +558,6 @@ $("btn-clear").addEventListener("click", () => {
 $("btn-clear-base").addEventListener("click", () => {
   baselineId = null;
   renderCompare();
-});
-
-$("file-input").addEventListener("change", async (ev) => {
-  const files = [...(ev.target.files || [])];
-  for (const file of files) {
-    const text = await file.text();
-    const id = `upload:${file.name}:${file.lastModified}`;
-    addRun(file.name, parseJsonl(text), "upload", id);
-  }
-  ev.target.value = "";
 });
 
 loadList();

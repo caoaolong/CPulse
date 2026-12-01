@@ -52,8 +52,9 @@ const char *cp_profile_path(void);
 double cp_profile_now_ms(void);
 
 void cp_profile_step_begin(size_t pos, uint32_t tok, const char *device,
-                           int n_layers);
+                           int n_layers); /* n_layers kept for API; unused */
 void cp_profile_add(const char *stage, double ms);
+/* Sum into top-level stages (no per-layer JSON); layer index ignored. */
 void cp_profile_layer_add(int layer, const char *stage, double ms);
 void cp_profile_step_end(void);
 

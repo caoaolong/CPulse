@@ -22,13 +22,9 @@
   <main class="layout">
     <aside class="rail">
       <h2>Profiles</h2>
-      <p class="hint rail-hint">勾选加入对比（最多 6 个），点「基准」设对照；点文件名设热力焦点。</p>
+      <p class="hint rail-hint">勾选加入对比（最多 6 个），点「基准」设对照；点文件名设焦点。</p>
       <button type="button" id="btn-refresh" class="ghost">刷新列表</button>
       <ul id="file-list" class="file-list"></ul>
-      <label class="upload">
-        <span>或本地打开（加入对比）</span>
-        <input type="file" id="file-input" accept=".jsonl,application/jsonl,text/plain" multiple />
-      </label>
       <div id="compare-bar" class="compare-bar" hidden>
         <button type="button" id="btn-clear" class="ghost">清空对比</button>
         <button type="button" id="btn-clear-base" class="ghost">取消基准</button>
@@ -50,18 +46,6 @@
         <h2>Stage 平均耗时</h2>
         <p class="hint">同 stage 分组并排；有基准时右侧显示相对差</p>
         <canvas id="chart-stages" width="960" height="360"></canvas>
-      </article>
-
-      <article class="block">
-        <h2>按层 × Stage 热力</h2>
-        <p class="hint" id="heat-hint">颜色越亮越慢（相对该图最大值）</p>
-        <canvas id="chart-heat" width="960" height="420"></canvas>
-      </article>
-
-      <article class="block" id="block-delta-heat" hidden>
-        <h2>Δ 热力（对照 − 基准）</h2>
-        <p class="hint">绿更快、红更慢；选中非基准 run 时显示相对基准的层差</p>
-        <canvas id="chart-heat-delta" width="960" height="420"></canvas>
       </article>
     </section>
   </main>
