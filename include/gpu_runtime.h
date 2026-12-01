@@ -40,6 +40,16 @@ int cp_gpu_rt_cc(int *major, int *minor);
 int cp_gpu_rt_compile(const char *src, const char *name,
                       cp_gpu_module_t *out_mod);
 
+/* Read a .cu file from disk, then NVRTC-compile (name = basename for logs). */
+int cp_gpu_rt_compile_file(const char *path, cp_gpu_module_t *out_mod);
+
+/*
+ * Resolve kernels/<name> (e.g. "qwen_kernels.cu") and compile.
+ * Search: $CPULSE_KERNELS/<name>, <repo>/kernels/<name> (via exe),
+ * cwd/kernels/<name>, cwd/<name>.
+ */
+int cp_gpu_rt_compile_kernel(const char *name, cp_gpu_module_t *out_mod);
+
 void cp_gpu_rt_module_unload(cp_gpu_module_t mod);
 
 int cp_gpu_rt_get_function(cp_gpu_module_t mod, const char *fn_name,

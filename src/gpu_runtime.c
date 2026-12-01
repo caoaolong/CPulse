@@ -4,12 +4,22 @@
 
 #include "gpu_runtime.h"
 
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE
+#endif
+
 #include <dlfcn.h>
 #include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#if defined(_WIN32) || defined(__CYGWIN__)
+#include <windows.h>
+#endif
 
 /* ---------------- minimal driver-API / NVRTC declarations ---------------- */
 
@@ -384,6 +394,153 @@ int cp_gpu_rt_compile(const char *src, const char *name,
     free(ptx);
     p_nvrtcDestroyProgram(&prog);
     return rc;
+}
+
+static int file_readable(const char *path) {
+    struct stat st;
+    return path && path[0] && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void dirname_inplace(char *p) {
+    size_t n = strlen(p);
+    while (n > 1 && (p[n - 1] == '/' || p[n - 1] == '\\')) p[--n] = '\0';
+    char *slash = strrchr(p, '/');
+    char *bslash = strrchr(p, '\\');
+    char *s = slash;
+    if (bslash && (!s || bslash > s)) s = bslash;
+    if (!s) {
+        p[0] = '.';
+        p[1] = '\0';
+        return;
+    }
+    if (s == p) {
+        p[1] = '\0';
+        return;
+    }
+    *s = '\0';
+}
+
+static const char *path_basename(const char *path) {
+    const char *sl = strrchr(path, '/');
+    const char *bs = strrchr(path, '\\');
+    const char *s = sl;
+    if (bs && (!s || bs > s)) s = bs;
+    return (s && s[1]) ? s + 1 : path;
+}
+
+static int resolve_kernel_path(const char *name, char *out, size_t cap) {
+    if (!name || !name[0] || !out || cap == 0) return -1;
+
+    /* Absolute / drive-letter path: use as-is. */
+    if (name[0] == '/' || name[0] == '\\' ||
+        ((((name[0] >= 'A' && name[0] <= 'Z') ||
+           (name[0] >= 'a' && name[0] <= 'z')) &&
+          name[1] == ':'))) {
+        snprintf(out, cap, "%s", name);
+        return file_readable(out) ? 0 : -1;
+    }
+
+    const char *env = getenv("CPULSE_KERNELS");
+    if (env && env[0]) {
+        snprintf(out, cap, "%s/%s", env, name);
+        if (file_readable(out)) return 0;
+    }
+
+    char exe_dir[1024];
+    exe_dir[0] = '\0';
+#if defined(__CYGWIN__)
+    {
+        char link[1024];
+        ssize_t n = readlink("/proc/self/exe", link, sizeof link - 1);
+        if (n > 0) {
+            link[n] = '\0';
+            snprintf(exe_dir, sizeof exe_dir, "%s", link);
+            dirname_inplace(exe_dir);
+        }
+    }
+#elif defined(_WIN32)
+    {
+        char mod[MAX_PATH];
+        DWORD n = GetModuleFileNameA(NULL, mod, MAX_PATH);
+        if (n > 0 && n < MAX_PATH) {
+            snprintf(exe_dir, sizeof exe_dir, "%s", mod);
+            dirname_inplace(exe_dir);
+        }
+    }
+#endif
+    if (exe_dir[0]) {
+        const char *leaf = path_basename(exe_dir);
+        if (strcmp(leaf, "debug") == 0 || strcmp(leaf, "release") == 0) {
+            char repo[1024];
+            snprintf(repo, sizeof repo, "%s", exe_dir);
+            dirname_inplace(repo); /* build */
+            dirname_inplace(repo); /* repo */
+            snprintf(out, cap, "%s/kernels/%s", repo, name);
+            if (file_readable(out)) return 0;
+        }
+        snprintf(out, cap, "%s/kernels/%s", exe_dir, name);
+        if (file_readable(out)) return 0;
+    }
+
+    char cwd[1024];
+    if (getcwd(cwd, sizeof cwd)) {
+        snprintf(out, cap, "%s/kernels/%s", cwd, name);
+        if (file_readable(out)) return 0;
+        snprintf(out, cap, "%s/%s", cwd, name);
+        if (file_readable(out)) return 0;
+    }
+
+    snprintf(out, cap, "kernels/%s", name);
+    return file_readable(out) ? 0 : -1;
+}
+
+int cp_gpu_rt_compile_file(const char *path, cp_gpu_module_t *out_mod) {
+    if (!s_ready || !path || !out_mod) return -1;
+    *out_mod = NULL;
+
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        gpu_log("gpu_rt: cannot open kernel source '%s'\n", path);
+        return -1;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    long sz = ftell(fp);
+    if (sz < 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return -1;
+    }
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(fp);
+        return -1;
+    }
+    size_t nread = fread(buf, 1, (size_t)sz, fp);
+    fclose(fp);
+    if (nread != (size_t)sz) {
+        free(buf);
+        gpu_log("gpu_rt: short read on '%s'\n", path);
+        return -1;
+    }
+    buf[sz] = '\0';
+
+    int rc = cp_gpu_rt_compile(buf, path_basename(path), out_mod);
+    free(buf);
+    return rc;
+}
+
+int cp_gpu_rt_compile_kernel(const char *name, cp_gpu_module_t *out_mod) {
+    char path[1024];
+    if (resolve_kernel_path(name, path, sizeof path) != 0) {
+        gpu_log("gpu_rt: kernel source '%s' not found "
+                "(set CPULSE_KERNELS or keep kernels/ next to repo root)\n",
+                name ? name : "?");
+        return -1;
+    }
+    gpu_log("gpu_rt: kernel source %s\n", path);
+    return cp_gpu_rt_compile_file(path, out_mod);
 }
 
 void cp_gpu_rt_module_unload(cp_gpu_module_t mod) {

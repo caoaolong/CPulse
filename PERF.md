@@ -15,19 +15,26 @@
 | 5 | 2026-12-01 | warp GEMV for gate_up | `gemv_bf16_warp2`：一 warp 一行 + shuffle | 再打 Σ gate_up | vs `091240`：`092740` mean 433→878；**Σ gate_up 289→93（单项更快）**；但 Σ down 31→458、lm_head 91→186（代码未改这两处）。末 token 总耗时已接近。已回退 gate_up 到 tiled | 单项有效；整次对比不可用，暂回退 |
 | 6 | 2026-12-01 | 运行时量化配置 | `--quant=none\|int8\|int4`；matmul 按行 scale；GPU tiled i8/i4 GEMV；embed/norm/bias 仍 BF16 | 降权重带宽 | int8 实测更慢（lm_head 暴涨）；BF16 默认保持 none | 配置可用；当前核不加速 |
 | 7 | 2026-12-01 | warp GEMV 整包 | BF16：`o_proj`/`gate_up`/`down`/`lm_head` 全部 `gemv_bf16_warp(+2)` | 合并访存打大头 | vs tiled `091240`：`102936` warm mean **430→359**；Σ gate_up 289→111；但 **Σ qkv ~114 仍是旧 matvec** | 有效；qkv 未覆盖 |
-| 8 | 2026-12-01 | warp qkv | `gemv_bf16_warp_qkv`：一 warp 一行，q/k/v 共享 x + bias 融合 | 打 Σ qkv（当时 ~32%） | （待测 vs `102936`） | |
+| 8 | 2026-12-01 | warp qkv | `gemv_bf16_warp_qkv`：一 warp 一行，q/k/v 共享 x + bias 融合 | 打 Σ qkv（当时 ~32%） | vs `102936`：`105146` warm mean **359→171**；Σ qkv 114→5.4 | **显著有效**（注意时钟抖动） |
+| 9 | 2026-12-01 | warp 访存再抠 | `gemv_bf16_warp(+2)`：shared-x tile + `__ldg` + uint2 打包读 W | 降 x 放大、加重合并；打 gate_up/down/lm_head | `141932-001` warm≈165（~6.1 tok/s）vs `105146`≈171；大头仍 gate_up/down/lm_head | **有效**（稳态接近/略优于 105146） |
+| 10 | 2026-12-01 | MLP 轻融合 | `gemv_bf16_warp2_swiglu`：gate+up GEMV 写回时做 SwiGLU | 少 1 launch + 少写 g/u 中间缓冲 | （待测 vs `141932-001`；受时钟抖动干扰） | |
+| 11 | 2026-12-01 | BF16 warp 再抠 | tile 256→512；`float4` 装 x；`uint2` 一次 4×BF16 | 再打 gate_up/down/lm_head | （待测 vs `141932-001`） | |
 
-## 待做（按建议优先级）
+## 暂停
+
+| 项 | 说明 |
+|----|------|
+| INT8/INT4 权重量化及 i8/i4 GEMV | **暂时抛弃全部量化方向**；`--quant` 代码可留，默认 `none`，近期不做加速投入 |
+
+## 待做（按建议优先级 · 仅 BF16）
 
 | 优先级 | 项 | 思路 | 备注 |
 |--------|----|------|------|
-| P0 | warp qkv 实测 | warm vs `102936` | 填 #8 |
-| P1 | 小融合 / verbose 少 sync | 见上文 | |
-| P1 | int8 GEMV 重做 | warp 友好后再谈量化加速 | |
-| P1 | MLP 融合 | `gate_up + swiglu + down` 一段式 | |
-| P1 | rmsnorm + qkv 融合 | 进一步减 launch | qkv 变快后收益看占比 |
-| P1 | 权重量化 INT8/INT4 | 降带宽 | GT 1030 仍偏带宽墙 |
-| P2 | verbose 少 sync | 减少 per-stage sync | 让计时更接近真实吞吐 |
+| P0 | #11 实测 | warm vs `141932-001`；盯 Σ gate_up/down/lm_head | 同进程连续跑 |
+| P1 | 填 #10 结论 | 融合本身 vs 时钟 | 可选 |
+| P2 | MLP 再融 down | `gate_up+swiglu+down` 一段式 | #10 后再评估 |
+| P1 | verbose 少 sync / 整步计时 | 测真实吞吐 | 测量通道 |
+| P2 | rmsnorm + qkv 融合 | 减 launch | 占比已小，收益有限 |
 | P3 | 多 token / batch | 提高 SM 占用 | 单请求 decode 吃不满 384 cores |
 | P3 | Prefill 序列 matmul | 替代逐 token matvec | 见 `docs/total-plan.md` |
 | P3 | Attention 专用核 | 长上下文更有意义 | 短 decode 不必优先 |

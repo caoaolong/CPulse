@@ -1,0 +1,11 @@
+{
+  "C_Cpp.files.exclude": {
+    "**/*.cu": true,
+    "**/*.cuh": true,
+    "**/kernels/**": true
+  },
+  "C_Cpp.autoAddFileAssociations": false,
+  "files.associations": {
+    "*.cu": "cuda-cpp"
+  }
+}
