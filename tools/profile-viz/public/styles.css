@@ -244,8 +244,34 @@ html, body {
   display: flex;
   align-items: center;
   gap: 0.45rem;
-  margin-bottom: 0.55rem;
+  margin-bottom: 0.35rem;
   min-width: 0;
+}
+
+.stat-speed {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin: 0.15rem 0 0.7rem;
+  padding: 0.35rem 0 0.55rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.stat-speed .speed-num {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: clamp(1.85rem, 3.2vw, 2.35rem);
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--run, var(--accent));
+}
+
+.stat-speed .speed-unit {
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  opacity: 0.92;
 }
 
 .stat-head strong {
@@ -322,11 +348,12 @@ html, body {
 
 .delta {
   display: block;
-  margin-top: 0.55rem;
+  margin-top: 0.45rem;
   font-size: 0.82rem;
   color: var(--muted);
 }
 
+.delta.muted { opacity: 0.85; font-size: 0.78rem; }
 .delta.better { color: var(--accent); }
 .delta.worse { color: #e08a7a; }
 
@@ -343,6 +370,11 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+}
+
+.legend-item b {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .legend-item i {

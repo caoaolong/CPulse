@@ -4,8 +4,10 @@
  * Enabled via --verbose / --verbose=path. GPU path syncs around stages
  * so timestamps reflect device work; this slows generation slightly.
  *
- * Bare --verbose writes profiles/YYYYMMDD-HHMMSS-verbose.jsonl
- * (--verbose=path keeps an explicit path).
+ * One inference (cp_generate) => one JSONL file:
+ *   configure(--verbose) then run_begin/run_end around generate.
+ * Bare --verbose => profiles/YYYYMMDD-HHMMSS-NNN-verbose.jsonl per run.
+ * --verbose=path => unique file derived from path per run.
  */
 
 #ifndef PROFILE_H
@@ -28,11 +30,18 @@ extern "C" {
 #endif
 
 /*
- * Open append JSONL.
- * path == CP_PROFILE_AUTO ("") => profiles/<timestamp>-verbose.jsonl
- * otherwise use path as given.
- * Returns 0 on success.
+ * Arm/disarm profiling for subsequent runs.
+ * path == NULL => off; path == CP_PROFILE_AUTO ("") => auto names under profiles/;
+ * otherwise treat as path template (each run gets a unique sibling file).
  */
+void cp_profile_configure(const char *path);
+
+/* Open a fresh JSONL for this inference; no-op if not configured. */
+int  cp_profile_run_begin(void);
+/* Flush/close the current run file; keeps configure armed. */
+void cp_profile_run_end(void);
+
+/* Low-level open/close (prefer run_begin/run_end). */
 int  cp_profile_open(const char *path);
 void cp_profile_close(void);
 int  cp_profile_on(void);

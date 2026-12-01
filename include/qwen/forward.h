@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "quant.h"
 #include "qwen/model.h"
 #include "qwen/weights.h"
 
@@ -35,7 +36,7 @@ typedef struct cp_forward cp_forward_t;
  * everything and returns -1 (*out stays NULL).
  */
 int  cp_forward_init(cp_forward_t **out, const cp_config_t *cfg,
-                     const cp_weights_t *w, int use_gpu);
+                     const cp_weights_t *w, int use_gpu, cp_quant_t quant);
 
 /* 1 when steps run on the GPU, 0 for the CPU path. */
 int  cp_forward_on_gpu(const cp_forward_t *f);

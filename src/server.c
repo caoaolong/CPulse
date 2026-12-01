@@ -21,10 +21,9 @@ static void ev_handler(struct mg_connection *c, int ev, void *ev_data) {
 int cp_server_run(const cp_server_cfg_t *cfg) {
     if (!cfg) return -1;
 
-    /* verbose_path non-NULL enables profiling; "" => auto timestamp under profiles/ */
-    if (cfg->verbose_path) {
-        if (cp_profile_open(cfg->verbose_path) != 0) return -1;
-    }
+    /* verbose_path non-NULL arms profiling; each generate opens its own JSONL */
+    if (cfg->verbose_path)
+        cp_profile_configure(cfg->verbose_path);
 
     /* --gpu: probe CUDA/NVRTC before listening; no CPU fallback. */
     if (cfg->use_gpu) {
@@ -37,7 +36,7 @@ int cp_server_run(const cp_server_cfg_t *cfg) {
     }
 
     cp_api_ctx_t ctx;
-    cp_api_ctx_init(&ctx, cfg->models_dir, cfg->use_gpu);
+    cp_api_ctx_init(&ctx, cfg->models_dir, cfg->use_gpu, cfg->quant);
 
     const char *host = (cfg->host && cfg->host[0]) ? cfg->host : "0.0.0.0";
     int port = cfg->port > 0 ? cfg->port : CP_DEFAULT_SERVER_PORT;
@@ -59,7 +58,8 @@ int cp_server_run(const cp_server_cfg_t *cfg) {
            ctx.models_dir, ctx.n_models);
     for (size_t i = 0; i < ctx.n_models; i++)
         printf("  - %s\n", ctx.models[i].id);
-    printf("server: use_gpu=%d\n", ctx.use_gpu);
+    printf("server: use_gpu=%d quant=%s\n", ctx.use_gpu,
+           cp_quant_name(ctx.quant));
     printf("server: try  GET %s/v1/models\n", url);
     printf("server: try  POST %s/v1/chat/completions\n", url);
     fflush(stdout);

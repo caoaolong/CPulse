@@ -103,10 +103,17 @@ function analyze(rows) {
     return o;
   });
 
+  const sumMs = totals.reduce((a, b) => a + b, 0);
+  const mean = sumMs / n;
+  /* 每行 = 一次 decode step；吞吐 = 1000 / mean_ms */
+  const tok_s = mean > 0 ? 1000 / mean : 0;
+
   return {
     n: rows.length,
     device,
-    mean: totals.reduce((a, b) => a + b, 0) / n,
+    mean,
+    sumMs,
+    tok_s,
     p50: percentile(sorted, 0.5),
     p95: percentile(sorted, 0.95),
     max: sorted[sorted.length - 1] || 0,
@@ -414,11 +421,17 @@ function renderStats() {
       const isFocus = r.id === focusId;
       let deltaHtml = "";
       if (base && r.id !== base.id) {
-        const d = a.mean - base.analysis.mean;
-        const pct = base.analysis.mean ? (d / base.analysis.mean) * 100 : 0;
-        const sign = d > 0 ? "+" : "";
-        const cls = d > 0.01 ? "worse" : d < -0.01 ? "better" : "";
-        deltaHtml = `<span class="delta ${cls}">vs 基准 ${sign}${d.toFixed(2)} ms (${sign}${pct.toFixed(1)}%)</span>`;
+        const dMs = a.mean - base.analysis.mean;
+        const pctMs = base.analysis.mean ? (dMs / base.analysis.mean) * 100 : 0;
+        const dTok = a.tok_s - base.analysis.tok_s;
+        const pctTok = base.analysis.tok_s ? (dTok / base.analysis.tok_s) * 100 : 0;
+        const signMs = dMs > 0 ? "+" : "";
+        const signTok = dTok > 0 ? "+" : "";
+        /* tok/s 越高越好；mean ms 越低越好 */
+        const clsTok = dTok > 0.01 ? "better" : dTok < -0.01 ? "worse" : "";
+        const clsMs = dMs > 0.01 ? "worse" : dMs < -0.01 ? "better" : "";
+        deltaHtml = `<span class="delta ${clsTok}">vs 基准 ${signTok}${dTok.toFixed(2)} tok/s (${signTok}${pctTok.toFixed(1)}%)</span>
+        <span class="delta muted ${clsMs}">mean ${signMs}${dMs.toFixed(2)} ms (${signMs}${pctMs.toFixed(1)}%)</span>`;
       }
       return `<div class="stat-card${isFocus ? " focus" : ""}${isBase ? " baseline" : ""}" data-id="${r.id}" style="--run:${r.color}">
         <div class="stat-head">
@@ -428,10 +441,14 @@ function renderStats() {
           ${isFocus && !isBase ? '<span class="tag focus-tag">焦点</span>' : ""}
           <button type="button" class="card-base" data-base="${r.id}">${isBase ? "取消基准" : "设为基准"}</button>
         </div>
+        <div class="stat-speed" title="1000 / mean(total_ms)">
+          <span class="speed-num">${a.tok_s.toFixed(2)}</span>
+          <span class="speed-unit">tok/s</span>
+        </div>
         <div class="stat-grid">
           <div><span class="k">tokens</span><span class="v">${a.n}</span></div>
           <div><span class="k">device</span><span class="v small">${a.device}</span></div>
-          <div><span class="k">mean</span><span class="v">${a.mean.toFixed(2)}</span></div>
+          <div><span class="k">mean ms</span><span class="v">${a.mean.toFixed(2)}</span></div>
           <div><span class="k">p50</span><span class="v">${a.p50.toFixed(2)}</span></div>
           <div><span class="k">p95</span><span class="v">${a.p95.toFixed(2)}</span></div>
           <div><span class="k">max</span><span class="v">${a.max.toFixed(2)}</span></div>
@@ -470,7 +487,7 @@ function renderLegend() {
   legendEl.innerHTML = runs
     .map(
       (r) =>
-        `<span class="legend-item"><i style="background:${r.color}"></i>${shortName(r.name)}${
+        `<span class="legend-item"><i style="background:${r.color}"></i>${shortName(r.name)} · <b>${r.analysis.tok_s.toFixed(2)} tok/s</b>${
           r.id === baselineId ? " · 基准" : ""
         }${r.id === focusId ? " · 焦点" : ""}</span>`,
     )

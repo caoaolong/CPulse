@@ -10,6 +10,7 @@
 #ifndef COMMAND_H
 #define COMMAND_H
 
+#include "quant.h"
 #include "sample.h"
 
 #ifdef __cplusplus
@@ -28,6 +29,7 @@ typedef struct {
     const char *view_path;   /* non-NULL => --view ("" = default path) */
     int         max_new;
     int         use_gpu;
+    cp_quant_t  quant;       /* none|int8|int4; matmul weights, needs --gpu */
     int         serve;       /* 1 => OpenAI-compatible HTTP server */
     int         port;        /* HTTP listen port when serve != 0 */
     const char *verbose_path; /* NULL=off; ""=auto under profiles/ */

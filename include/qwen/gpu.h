@@ -11,6 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "quant.h"
 #include "qwen/model.h"
 #include "qwen/weights.h"
 
@@ -45,7 +46,8 @@ int gpu_matvec(float *y, const uint16_t *W, const float *x,
  * on failure everything is freed and -1 comes back (caller falls back
  * to the CPU path).
  */
-int gpu_forward_init(const cp_config_t *cfg, const cp_weights_t *w);
+int gpu_forward_init(const cp_config_t *cfg, const cp_weights_t *w,
+                     cp_quant_t quant);
 
 /* Release all device memory owned by the forward backend. */
 void gpu_forward_free(void);

@@ -53,7 +53,7 @@ static void add_bias(float *y, const uint8_t *bias, size_t n) {
 }
 
 int cp_forward_init(cp_forward_t **out, const cp_config_t *cfg,
-                    const cp_weights_t *w, int use_gpu) {
+                    const cp_weights_t *w, int use_gpu, cp_quant_t quant) {
     if (!out || !cfg || !w || !w->layers || cfg->num_hidden_layers == 0) {
         return -1;
     }
@@ -64,6 +64,11 @@ int cp_forward_init(cp_forward_t **out, const cp_config_t *cfg,
                 cp_arch_name(cfg->arch), cfg->model_type);
         return -1;
     }
+    if (quant != CP_QUANT_NONE && !use_gpu) {
+        fprintf(stderr, "cp_forward: --quant=%s requires --gpu\n",
+                cp_quant_name(quant));
+        return -1;
+    }
     *out = NULL;
     cp_forward_t *f = calloc(1, sizeof *f);
     if (!f) goto fail;
@@ -71,7 +76,7 @@ int cp_forward_init(cp_forward_t **out, const cp_config_t *cfg,
     f->w = w;
 
     if (use_gpu) {
-        if (gpu_forward_init(cfg, w) != 0) {
+        if (gpu_forward_init(cfg, w, quant) != 0) {
             fprintf(stderr, "cp_forward: --gpu required but GPU init failed\n");
             printf("cp_forward: --gpu required but GPU init failed\n");
             fflush(stdout);

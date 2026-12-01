@@ -8,6 +8,8 @@
 #ifndef SERVER_H
 #define SERVER_H
 
+#include "quant.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -25,6 +27,7 @@ typedef struct {
     const char *host;       /* NULL => "0.0.0.0" */
     int         port;       /* <=0 => CP_DEFAULT_SERVER_PORT */
     int         use_gpu;    /* pass through to lazy session init */
+    cp_quant_t  quant;      /* runtime matmul quant; requires use_gpu */
     const char *verbose_path; /* NULL=off; JSONL stage timings */
 } cp_server_cfg_t;
 

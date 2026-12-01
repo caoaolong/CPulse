@@ -113,6 +113,21 @@ int main(int argc, char **argv) {
             cli.sample.seed = (uint64_t)strtoull(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--gpu") == 0) {
             cli.use_gpu = 1;
+        } else if (strncmp(argv[i], "--quant=", 8) == 0) {
+            if (cp_quant_parse(argv[i] + 8, &cli.quant) != 0) {
+                cp_cmd_help(argv[0]);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--quant") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "missing value for --quant\n");
+                cp_cmd_help(argv[0]);
+                return 1;
+            }
+            if (cp_quant_parse(argv[++i], &cli.quant) != 0) {
+                cp_cmd_help(argv[0]);
+                return 1;
+            }
         } else if (strcmp(argv[i], "--verbose") == 0) {
             /* empty => auto profiles/YYYYMMDD-HHMMSS-verbose.jsonl */
             cli.verbose_path = CP_PROFILE_AUTO;

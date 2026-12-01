@@ -7,6 +7,7 @@
 
 #include "qwen/generate.h"
 #include "qwen/forward.h"
+#include "profile.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +32,7 @@ static int is_stop_id(const cp_config_t *cfg, uint32_t id) {
 }
 
 int cp_session_init(cp_session_t **out, const cp_config_t *cfg,
-                    const cp_weights_t *w, int use_gpu) {
+                    const cp_weights_t *w, int use_gpu, cp_quant_t quant) {
     if (!out || !cfg || !w) return -1;
     *out = NULL;
 
@@ -41,7 +42,7 @@ int cp_session_init(cp_session_t **out, const cp_config_t *cfg,
         return -1;
     }
     s->cfg = cfg;
-    if (cp_forward_init(&s->fw, cfg, w, use_gpu) != 0) {
+    if (cp_forward_init(&s->fw, cfg, w, use_gpu, quant) != 0) {
         free(s);
         return -1;
     }
@@ -81,13 +82,18 @@ int cp_generate(cp_session_t *s,
         return -1;
     }
 
+    if (cp_profile_run_begin() != 0) {
+        cp_sampler_free(smp);
+        return -1;
+    }
+
+    int n_gen = -1;
     double t0 = now_ms();
     for (size_t i = 0; i < prompt_n; i++) {
         logits = cp_forward_step(s->fw, prompt[i], i);
         if (!logits) {
             fprintf(stderr, "cp_generate: prefill failed at pos %zu\n", i);
-            cp_sampler_free(smp);
-            return -1;
+            goto done;
         }
     }
     double prefill_ms = now_ms() - t0;
@@ -95,7 +101,7 @@ int cp_generate(cp_session_t *s,
     printf("gen: prefill tokens=%zu ms=%.2f\n", prompt_n, prefill_ms);
     fflush(stdout);
 
-    int n_gen = 0;
+    n_gen = 0;
     size_t pos = prompt_n;
     uint32_t next = cp_sampler_next(smp, logits, cfg->vocab_size);
 
@@ -137,6 +143,8 @@ int cp_generate(cp_session_t *s,
     }
     fflush(stdout);
 
+done:
+    cp_profile_run_end();
     cp_sampler_free(smp);
     return n_gen;
 }

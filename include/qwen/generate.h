@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "quant.h"
 #include "qwen/model.h"
 #include "qwen/weights.h"
 #include "sample.h"
@@ -33,7 +34,7 @@ typedef void (*cp_gen_token_fn)(uint32_t id, size_t pos, void *userdata);
  * cp_forward_init. Returns 0 on success; on failure *out stays NULL.
  */
 int  cp_session_init(cp_session_t **out, const cp_config_t *cfg,
-                     const cp_weights_t *w, int use_gpu);
+                     const cp_weights_t *w, int use_gpu, cp_quant_t quant);
 
 /* 1 when the underlying forward runs on GPU, else 0. */
 int  cp_session_on_gpu(const cp_session_t *s);
